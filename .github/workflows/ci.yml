@@ -213,6 +213,45 @@ jobs:
                print "slab mode OK: neff = " $NF; ok = 1 }
                END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
 
+      # 完全ベクトル BPM : 空気中のシリカ細線 (n = 1.45 / 1.0, a = 0.5um) を HE11 型モードで
+      # 励振する。判定 (期待値は data/sample/fullvec_nanowire.ofd と tests/test_fullvec.cpp):
+      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179163 (階段近似 +2.7e-3)。
+      #     ±4e-3。スカラー (LP01 = 1.2259) に退行すると 0.05 ずれて検出できる
+      #   - Ey 電力比 : 厳密場 1.0549e-2 に対し実測 1.0642e-2 (+0.9%)。±5%。
+      #     交差項が効かない (半ベクトルに退行) と 0 になる
+      #   - 電力保存 : モード励振なので output power / 入力 = 1 (±1e-3)
+      #   - 偏波角 90 度 : Ey が主成分になる (Ey 比 0.98936)
+      - name: Smoke test — full-vector BPM (HE11 of a silica nanowire)
+        run: |
+          mkdir -p /tmp/smoke-fv && cp "$GITHUB_WORKSPACE/data/sample/fullvec_nanowire.ofd" /tmp/smoke-fv/
+          cd /tmp/smoke-fv
+          sed 's/^polarization = full 0/polarization = full 90/' fullvec_nanowire.ofd > fv90.ofd
+          for c in fullvec_nanowire fv90; do
+            "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out $c.ofd
+            grep -q "normal end" obpm.log
+            mv time_series_data.h5 $c.h5
+            mv obpm.log $c.log
+          done
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; err = v - 1.176447; if (err < 0) err = -err
+               if (err > 4e-3) { print "FAIL: full-vector neff " v " vs HE11 1.176447"; exit 1 }
+               print "full-vector neff OK: " v " (HE11 1.176447)"; ok = 1 }
+               /output power/ { p = $(NF-1) + 0
+               if (p < 0.999 || p > 1.001) { print "FAIL: output power " p " != 1"; exit 1 } }
+               END { if (!ok) { print "FAIL: full-vector launch line not found"; exit 1 } }' fullvec_nanowire.log
+          python3 - <<'EOF'
+          import h5py, numpy as np
+          def eyfrac(name):
+              f = h5py.File(name + ".h5", "r")
+              ex = f["/field/Efinal_r"][()] + 1j * f["/field/Efinal_i"][()]
+              ey = f["/field/Efinal_y_r"][()] + 1j * f["/field/Efinal_y_i"][()]
+              return float(np.sum(abs(ey)**2) / np.sum(abs(ex)**2 + abs(ey)**2))
+          fr = eyfrac("fullvec_nanowire")
+          assert abs(fr / 1.0549e-2 - 1) < 0.05, f"Ey fraction {fr:.4e} vs exact 1.0549e-2"
+          f90 = eyfrac("fv90")
+          assert f90 > 0.98, f"polarization angle 90: Ey fraction {f90:.4f} (expected 0.989)"
+          print(f"full-vector OK: Ey fraction {fr:.4e} (exact 1.0549e-2, {100*(fr/1.0549e-2-1):+.1f}%), angle 90 -> {f90:.4f}")
+          EOF
+
       # 傾いたビームの横変位 (広角検証) : 重心 <x>(z) の傾きを直線フィットし、
       # 広角 (Pade(1,1)) は厳密値 tan(20deg)、近軸は sin(20deg) と比べる (±2.5%)。
       # このメッシュ (dx = 0.125um, dz = 0.25um) の実測は -1.41% / -1.27% で、
@@ -443,6 +482,45 @@ jobs:
                if (err > 5e-4) { print "FAIL: neff " $NF " != 1.465066 (err " err ")"; exit 1 }
                print "GRIN mode OK: neff = " $NF; ok = 1 }
                END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
+
+      # 完全ベクトル BPM : 空気中のシリカ細線 (n = 1.45 / 1.0, a = 0.5um) を HE11 型モードで
+      # 励振する。判定 (期待値は data/sample/fullvec_nanowire.ofd と tests/test_fullvec.cpp):
+      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179163 (階段近似 +2.7e-3)。
+      #     ±4e-3。スカラー (LP01 = 1.2259) に退行すると 0.05 ずれて検出できる
+      #   - Ey 電力比 : 厳密場 1.0549e-2 に対し実測 1.0642e-2 (+0.9%)。±5%。
+      #     交差項が効かない (半ベクトルに退行) と 0 になる
+      #   - 電力保存 : モード励振なので output power / 入力 = 1 (±1e-3)
+      #   - 偏波角 90 度 : Ey が主成分になる (Ey 比 0.98936)
+      - name: Smoke test — full-vector BPM (HE11 of a silica nanowire)
+        run: |
+          mkdir -p /tmp/smoke-fv && cp "$GITHUB_WORKSPACE/data/sample/fullvec_nanowire.ofd" /tmp/smoke-fv/
+          cd /tmp/smoke-fv
+          sed 's/^polarization = full 0/polarization = full 90/' fullvec_nanowire.ofd > fv90.ofd
+          for c in fullvec_nanowire fv90; do
+            "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out $c.ofd
+            grep -q "normal end" obpm.log
+            mv time_series_data.h5 $c.h5
+            mv obpm.log $c.log
+          done
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; err = v - 1.176447; if (err < 0) err = -err
+               if (err > 4e-3) { print "FAIL: full-vector neff " v " vs HE11 1.176447"; exit 1 }
+               print "full-vector neff OK: " v " (HE11 1.176447)"; ok = 1 }
+               /output power/ { p = $(NF-1) + 0
+               if (p < 0.999 || p > 1.001) { print "FAIL: output power " p " != 1"; exit 1 } }
+               END { if (!ok) { print "FAIL: full-vector launch line not found"; exit 1 } }' fullvec_nanowire.log
+          python3 - <<'EOF'
+          import h5py, numpy as np
+          def eyfrac(name):
+              f = h5py.File(name + ".h5", "r")
+              ex = f["/field/Efinal_r"][()] + 1j * f["/field/Efinal_i"][()]
+              ey = f["/field/Efinal_y_r"][()] + 1j * f["/field/Efinal_y_i"][()]
+              return float(np.sum(abs(ey)**2) / np.sum(abs(ex)**2 + abs(ey)**2))
+          fr = eyfrac("fullvec_nanowire")
+          assert abs(fr / 1.0549e-2 - 1) < 0.05, f"Ey fraction {fr:.4e} vs exact 1.0549e-2"
+          f90 = eyfrac("fv90")
+          assert f90 > 0.98, f"polarization angle 90: Ey fraction {f90:.4f} (expected 0.989)"
+          print(f"full-vector OK: Ey fraction {fr:.4e} (exact 1.0549e-2, {100*(fr/1.0549e-2-1):+.1f}%), angle 90 -> {f90:.4f}")
+          EOF
 
       # 傾いたビームの横変位 (広角検証) : 重心 <x>(z) の傾きを直線フィットし、
       # 広角 (Pade(1,1)) は厳密値 tan(20deg)、近軸は sin(20deg) と比べる (±2.5%)。

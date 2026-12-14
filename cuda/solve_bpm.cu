@@ -424,6 +424,10 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	        {rFeed != 0,               "rfeed"},
 	        {iABC == 1,                "abc = 1 (PML; BPM は独自の端部吸収体を使用)"},
 	        {PBCx || PBCy || PBCz,     "pbc"},
+	        // 完全ベクトル (polarization = full) は CPU 版 (obpm) のみ実装。
+	        // CUDA 版は Ex/Ey の結合を行わず、入射界全体をスカラー (広角指定時は
+	        // 広角スカラー) として伝搬する (偏波角による分配もしない)
+	        {BPM.pol == 3,             "polarization = full (CUDA 版は未対応 : スカラーとして計算します。CPU 版 obpm を使用してください)"},
 	    };
 	    for (size_t n = 0; n < sizeof(ignored) / sizeof(ignored[0]); n++) {
 	        if (ignored[n].cond) {

@@ -73,6 +73,7 @@ int input_data(FILE *fp)
 	BPM.bendDir = 0;
 	BPM.rho_e = 0;
 	BPM.pol = 0;      // scalar
+	BPM.polAngle = 0; // full-vector の入射偏波角 [deg] (0 = x 偏波)
 	BPM.wideangle = 0;
 	BPM.tiltx = BPM.tilty = 0;
 	BPM.frames = 0;   // 0 = スナップショット記録なし
@@ -515,8 +516,21 @@ int input_data(FILE *fp)
 		}
 		else if (!strcmp(strkey, "polarization")) {
 			// polarization = <scalar|x|y> : 半ベクトル BPM の偏波方向
+			// polarization = full [<angle[deg]>] : 完全ベクトル BPM (Ex/Ey を交差項で結合)。
+			//   angle は入射の偏波角 (0 = x, 90 = y)。Ex = cos, Ey = sin で分配する
 			if      (!strcmp(token[2], "x")) BPM.pol = 1;
 			else if (!strcmp(token[2], "y")) BPM.pol = 2;
+			else if (!strcmp(token[2], "full")) {
+				BPM.pol = 3;
+				if (ntoken > 3) {
+					char *endp = NULL;
+					BPM.polAngle = strtod(token[3], &endp);
+					if ((endp == token[3]) || (*endp != '\0')) {
+						printf(errfmt2, strkey);
+						return 1;
+					}
+				}
+			}
 			else if (!strcmp(token[2], "scalar") || !strcmp(token[2], "0")) BPM.pol = 0;
 			else {
 				printf(errfmt2, strkey);
@@ -825,6 +839,13 @@ int input_data(FILE *fp)
 	// fit geometry without thickness
 	if (NGeometry) {
 		fitgeometry();
+	}
+
+	// 完全ベクトル BPM は対称境界と併用できない (Ex と Ey で鏡像のパリティが逆になり、
+	// 交差項の 4 隅の点も鏡像側を必要とするため。bpm/wabpm.cpp 参照)
+	if ((BPM.pol == 3) && (BPM.symx || BPM.symy)) {
+		printf("*** invalid polarization data : 'polarization = full' cannot be combined with 'symmetry'\n");
+		return 1;
 	}
 
 	// setup geometry lines (plot)

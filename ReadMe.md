@@ -96,6 +96,8 @@ cmake --build build -j
     (屈折率・係数・励振・伝搬) をやり直すため、最終波長の結果は単独実行と同じになり、
     `spectrum.csv` も CPU 版と同じ形式で出力します。**GPU 実機での実行検証は未実施**で、
     実行時に「実機未検証」の note を表示します。
+  - **`polarization = full` (完全ベクトル BPM) は CPU 版のみ**です。CUDA 版で指定した場合は
+    実行時に warning を表示し、Ex/Ey を結合せずスカラーとして計算します。
   - ビルドは CUDA 12.0 で確認済みです (GPU 実機での実行検証は未実施)。
 - MPI 版: `-DWITH_MPI=ON` (要 MPI + 並列 HDF5。例: `libopenmpi-dev libhdf5-openmpi-dev`)
   - `obpm_mpi` は OpenFDTD 由来の **FDTD 時間領域ソルバー (BPM ではない)**。
@@ -201,6 +203,7 @@ BPM を適用したサンプル (波長 1.55um):
 | `data/fiber_gi_mmf.ofd` | GI 型マルチモードファイバ (放物分布の 8 層近似)。自己集束のピッチが理論値と一致 (実測 1150um / 理論 1145um) |
 | `data/fiber_taper.ofd` | テーパファイバ (コア半径 4.1 -> 2.0um を階段近似)。断熱モード変換 (P/P0=0.998, 急峻接続との対比) |
 | `data/tilt_wideangle.ofd` | 広角 BPM (Pade(1,1))。20 度チルトビームの横変位が厳密値 z*tan(20)=21.8um へ収束 (近軸は z*sin(20)=20.5um で頭打ち) |
+| `data/sample/fullvec_nanowire.ofd` | 完全ベクトル BPM (`polarization = full`)。空気中のシリカ細線 (n=1.45, a=0.5um) を HE11 型モードで励振。neff 1.179163 / ベクトル厳密解 1.176447 (スカラー LP01 は 1.225891)、交差偏波 Ey の電力比 1.064e-2 / 厳密場 1.055e-2 |
 | `data/slab_polarization.ofd` | 半ベクトル BPM。高コントラストスラブ (n=2.0/1.0) の界面電界ジャンプ TE 0.875/解析0.876, TM 3.14/解析3.23 |
 | `data/waveguide.ofd` | ステップインデックス導波路 (コア 4um 角 n=1.450 / クラッド n=1.444)。コアへのビーム閉じ込め |
 | `data/freespace.ofd` | 均一媒質中のガウシアンビーム回折。解析解 w(z)=w0*sqrt(1+(z/zR)^2) と比較可能 |
@@ -220,6 +223,10 @@ BPM を適用したサンプル (波長 1.55um):
   `/metadata/lambda`, `/metadata/n_0`, `/metadata/beam_w0` : BPM パラメータ、
   `/metadata/mode_neff` : モード励振 (`launch = mode`) 時の実効屈折率
   (ガウシアン励振では 0))。
+  `polarization = full` (完全ベクトル) 指定時は `/field/Efinal_r`, `/field/Efinal_i` が
+  Ex 成分になり、Ey 成分を `/field/Efinal_y_r`, `/field/Efinal_y_i` に追加で出力します。
+  `/field/Ixz`・`/field/Iyz`・`/field/frames`・`/trace/*` の強度は |Ex|^2 + |Ey|^2 です
+  (`frames = ... complex` の複素電界は Ex 成分)。
 
 #### 系列データの独立変数は「時間」ではなく z
 
@@ -292,7 +299,7 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 | `beam` | `beam = <w0[m]> [<x0[m]> <y0[m]>]` | 入射ガウシアンビームのウェスト (1/e^2 強度半径) と中心。中心省略時は `feed` 位置 (なければ領域中心) |
 | `refindex` | `refindex = <n0>` | BPM の参照屈折率。省略時は領域中心の材料から自動取得 |
 | `bend` | `bend = <RoC[m]> [<dir[deg]> [<rho_e>]]` | 曲げ半径 (等価屈折率法 n_eq = n*exp(x/RoC))。dir は曲げ方向 (0 = +x)、rho_e は弾性光学係数。省略時は直線 |
-| `polarization` | `polarization = <scalar\|x\|y>` | 半ベクトル BPM の偏波方向。x/y 指定時は偏波方向の界面で D 法線成分連続 (Stern 差分) を反映。省略時はスカラー |
+| `polarization` | `polarization = <scalar\|x\|y>` / `polarization = full [<角度[deg]>]` | 半ベクトル BPM の偏波方向。x/y 指定時は偏波方向の界面で D 法線成分連続 (Stern 差分) を反映。省略時はスカラー。`full` は**完全ベクトル BPM** (Ex/Ey を交差項 Pxy/Pyx で結合。入射は偏波角で Ex = cos, Ey = sin に分配、既定 0 = x)。`launch = mode 0` 単独と併用すると完全ベクトルの基本モード (HE11 型) で励振する (高次モード・重ね合わせはスカラーのモードを偏波角で分配)。`symmetry` とは併用不可 (入力エラー)。空気クラッド級の高コントラスト 2D 構造ではガウシアン励振・広角で偽の成長モードが出るため、モード励振 + 近軸で使う。**CPU 版のみ** (CUDA 版は warning を出してスカラーで計算) |
 | `wideangle` | `wideangle = <0\|1>` | 広角 BPM (Pade(1,1))。屈折率項を演算子内部に含めた一般化 ADI で伝搬。省略時は近軸 |
 | `beamtilt` | `beamtilt = <tx[deg]> [<ty[deg]>]` | 入射ビームの傾き (横方向波数の位相ランプ)。`launch = mode` / `modes = ... excite` と併用した場合はモード界にも同じ位相ランプが適用される |
 | `frames` | `frames = <interval> [complex]` | `|E(x,y)|^2` スナップショットの記録間隔 (z ステップ単位)。`/field/frames` (nframes x Ny x Nx) へ出力。`complex` 指定時は複素電界も `/field/frames_r`, `/field/frames_i` へ出力 (位相表示用、容量 3 倍)。省略時 (0) は記録なし |

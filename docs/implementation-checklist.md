@@ -1127,3 +1127,45 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
   - 対策案: 素直な補正 (delta 形式 E' = E + (dm − dp) S⁻¹ P E) は安定性解析で
     t = λ/(4k0²n0²) ≈ −1 の高周波成分が増幅されることが分かったため不採用。
     不動点反復による補正の収束条件、多段 Pade (Hadley) の分離との比較を検討する
+
+# 第 25 回: 新機能 — 完全ベクトル BPM の配線 (第 2 段: 入力キーワード・CPU ソルバー・HDF5・CI)
+
+- [x] **完全ベクトルのエンジン (第 24 回) が入力から使えなかった** ✅ 対応済み (CPU 版)
+  - 場所: `include/obpm.h` (`BPM.polAngle`)、`sol/input_data.c`、`sol/solve_bpm.cpp`、
+    `cuda/solve_bpm.cu` (警告)、`data/sample/fullvec_nanowire.ofd`、`.github/workflows/ci.yml`、
+    `ReadMe.md`、`.claude/rules/cuda.md`
+  - 対応内容:
+    - 入力 `polarization = full [<偏波角[deg]>]` (BPM.pol = 3、既定角 0 = x)。
+      角度が数値でなければ入力エラー。`symmetry` との併用は入力エラー
+      (Ex と Ey で鏡像のパリティが逆になり、交差項の 4 隅も鏡像側を要するため)
+    - 励振 : ガウシアン (と高次モード・重ね合わせ) は偏波角で Ex = cos, Ey = sin に分配。
+      `launch = mode 0` 単独では完全ベクトルの基本モード (`wabpm_fv_find_mode`) を
+      x / y 偏波で求めて cos / sin で合成し、L2 ノルムで入力電力 volt^2 に合わせる
+      (beamtilt の位相ランプも両成分へ)。`/metadata/mode_neff` は完全ベクトルの neff
+    - 伝搬 : 拡張パスで `wabpm_fv_step` を使用。端部吸収体・TPA (I = |Ex|^2 + |Ey|^2)・
+      物理スケーリング (powersweep の P_in 正規化、A_eff)・透過率 (wlsweep) を 2 成分で計算。
+      `/field/Ixz`・`Iyz`・`frames`・`/trace/*` の強度は |Ex|^2 + |Ey|^2
+    - 出力 : `/field/Efinal_r/_i` は Ex、`/field/Efinal_y_r/_i` に Ey を追加 (full のときだけ)。
+      ログに "full-vector : Ey power fraction at z_end"、交差項の反復回数、
+      反復が収束しなかったステップがあれば warning
+    - CUDA 版 : 未対応。`ignored[]` に追加して実行時 warning を出し、スカラーとして計算
+      (ReadMe・`.claude/rules/cuda.md` に「CPU 版のみ」を明記)
+  - 検証:
+    - サンプル `fullvec_nanowire.ofd` (シリカ細線 n = 1.45 / 空気, a = 0.5um, dx = a/10):
+      neff 1.179163 (ベクトル厳密解 HE11 1.176447, +2.7e-3。スカラーのモード 1.227135)、
+      Ey 電力比 1.0642e-2 (厳密場 1.0549e-2, +0.9%)、output power 0.9999993 (入力 1)。
+      単体テスト `test_fullvec` と同じ値
+    - 偏波角 : 90 度で Ey 比 0.98936 (= 1 − 0.01064, 対称性どおり)・neff 1.179134、
+      45 度で 0.500
+    - 弱導波 (fiber.ofd に `polarization = full`) : Ey 比 1.6e-6、output power 312.2899 /
+      半ベクトル x 312.2891 (差 3e-6)。偏波補正は Δ が小さいと消える
+    - 後方互換 : main のバイナリと data/ 全 24 サンプルの HDF5 全データセットを比較して
+      **ビット一致** (fiber の output power 3.122506e+02 不変)。full 未指定時は Ey の
+      バッファを確保せず、強度は std::norm(Ex) + 0.0 で従来値と同一
+    - 入力エラー : `symmetry` 併用・角度が数値でない場合を確認
+    - CUDA : nvcc 12.0 で `obpm_cuda` のコンパイル・リンクを確認 (警告の追加のみ。実機は未実施)
+    - CI (Linux / macOS) に「full-vector BPM」スモークを追加: neff ±4e-3 (HE11 基準)、
+      Ey 比 ±5% (厳密場基準)、電力 ±1e-3、偏波角 90 度で Ey 比 > 0.98。ローカルで
+      ワークフローの手順をそのまま実行して通過
+  - 残り: CUDA 版の完全ベクトル (デバイスの交差項カーネル)、`modes = <n>` の完全ベクトル解析
+    (現状はスカラー)、`tools/plot_ixz.py` / `post/postbpm.c` での Ey 成分の表示
