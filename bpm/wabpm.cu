@@ -56,6 +56,7 @@ struct wabpm_gpu {
 	float *d_beta;  // TPA 係数 (スライス) [m/W]
 	cplxd *d_g[4];  // PML 係数 (gxm, gxp, gym, gyp。未使用時は NULL)
 	size_t N;
+	int    delta;   // 1 = 増分形の ADI (減衰付き近軸)
 };
 
 // 偏波方向のステンシル重み (pol = 1 なら Stern, 0 なら標準ラプラシアン)
@@ -192,6 +193,39 @@ static void k_implicit_y(struct wabpm_dev D, cplxd *E, const cplxd *n2, cplxd *c
 	}
 }
 
+// 増分形の右辺 : T = (dm - dp) * (Px + Py) E  (CPU 版 delta_step)
+__global__
+static void k_delta_rhs(struct wabpm_dev D, const cplxd *E, cplxd *T, const cplxd *n2)
+{
+	const long N = (long)D.Nx * D.Ny;
+	for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < N; i += gridDim.x * (long)blockDim.x) {
+		const long ix = i % D.Nx;
+		const long iy = i / D.Nx;
+		cplxd a, b, c;
+		dstencil(D.polx, n2, i, 1, ix, D.Nx, D.gxm, D.gxp, &a, &b, &c);
+		cplxd lapx = b * E[i];
+		if (ix > 0)          lapx += a * E[i - 1];
+		else if (D.hasSx)    lapx += (a * D.sgnx) * E[i];   // 鏡像セル
+		if (ix < D.Nx - 1)   lapx += c * E[i + 1];
+		dstencil(D.poly, n2, i, D.Nx, iy, D.Ny, D.gym, D.gyp, &a, &b, &c);
+		cplxd lapy = b * E[i];
+		if (iy > 0)          lapy += a * E[i - D.Nx];
+		else if (D.hasSy)    lapy += (a * D.sgny) * E[i];
+		if (iy < D.Ny - 1)   lapy += c * E[i + D.Nx];
+		T[i] = (D.dm - D.dp) * (lapx * D.idx2 + lapy * D.idy2 + D.k0 * D.k0 * (n2[i] - D.n02) * E[i]);
+	}
+}
+
+// E += T
+__global__
+static void k_add(struct wabpm_dev D, cplxd *E, const cplxd *T)
+{
+	const long N = (long)D.Nx * D.Ny;
+	for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < N; i += gridDim.x * (long)blockDim.x) {
+		E[i] += T[i];
+	}
+}
+
 // 端部吸収体
 __global__
 static void k_multiplier(struct wabpm_dev D, cplxd *E, const float *mult)
@@ -259,13 +293,17 @@ struct wabpm_gpu *wabpm_gpu_create(const wabpm_params *W,
 	G->D.hasSy = (W->symy != 0);
 	G->D.sgnx = (W->symx == 2) ? -1.0 : 1.0;
 	G->D.sgny = (W->symy == 2) ? -1.0 : 1.0;
+	// damp (エバネッセント成分の減衰) は CPU 版 bpm/wabpm.cpp の step_coef / delta_step と
+	// 同じ式。近軸のみ (広角の分離形では導波モードまで減衰するため呼び出し側で使わない)
+	const double damp_c = 0.5 * W->damp / (4 * W->k0 * W->k0 * W->n0 * W->n0);
+	G->delta = (!W->wideangle && (W->damp > 0));
 	if (W->wideangle) {
 		G->D.dp = cplxd(1.0,  W->k0 * W->n0 * W->dz) / (4 * W->k0 * W->k0 * W->n0 * W->n0);
 		G->D.dm = cplxd(1.0, -W->k0 * W->n0 * W->dz) / (4 * W->k0 * W->k0 * W->n0 * W->n0);
 	}
 	else {
-		G->D.dp = cplxd(0.0,  W->dz / (4 * W->k0 * W->n0));
-		G->D.dm = cplxd(0.0, -W->dz / (4 * W->k0 * W->n0));
+		G->D.dp = cplxd(0.0,  W->dz / (4 * W->k0 * W->n0) + damp_c);
+		G->D.dm = cplxd(0.0, -W->dz / (4 * W->k0 * W->n0) + damp_c);
 	}
 
 	G->N = (size_t)W->Nx * W->Ny;
@@ -332,10 +370,18 @@ void wabpm_gpu_step(struct wabpm_gpu *G, const wabpm_cplx *n2_host)
 	const int nbx = (G->D.Ny + tpl - 1) / tpl;
 	const int nby = (G->D.Nx + tpl - 1) / tpl;
 
-	k_explicit_y <<<nbe, tpb>>>(G->D, G->d_E, G->d_T, G->d_n2);
-	k_explicit_x <<<nbe, tpb>>>(G->D, G->d_E, G->d_T, G->d_n2);
-	k_implicit_x <<<nbx, tpl>>>(G->D, G->d_E, G->d_n2, G->d_cw);
-	k_implicit_y <<<nby, tpl>>>(G->D, G->d_E, G->d_n2, G->d_cw);
+	if (G->delta) {
+		k_delta_rhs  <<<nbe, tpb>>>(G->D, G->d_E, G->d_T, G->d_n2);
+		k_implicit_x <<<nbx, tpl>>>(G->D, G->d_T, G->d_n2, G->d_cw);
+		k_implicit_y <<<nby, tpl>>>(G->D, G->d_T, G->d_n2, G->d_cw);
+		k_add        <<<nbe, tpb>>>(G->D, G->d_E, G->d_T);
+	}
+	else {
+		k_explicit_y <<<nbe, tpb>>>(G->D, G->d_E, G->d_T, G->d_n2);
+		k_explicit_x <<<nbe, tpb>>>(G->D, G->d_E, G->d_T, G->d_n2);
+		k_implicit_x <<<nbx, tpl>>>(G->D, G->d_E, G->d_n2, G->d_cw);
+		k_implicit_y <<<nby, tpl>>>(G->D, G->d_E, G->d_n2, G->d_cw);
+	}
 	k_multiplier <<<nbe, tpb>>>(G->D, G->d_E, G->d_mult);
 	WABPM_CHECK(cudaGetLastError());
 	WABPM_CHECK(cudaDeviceSynchronize());

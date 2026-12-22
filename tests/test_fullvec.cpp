@@ -421,6 +421,140 @@ int main(void)
                    && (std::fabs(pw[2] - 1) < 1e-5) && (itmax < 100), det);
     }
 
+    // --- 8. evdamp : 固有モードの減衰率 (解析式) ---
+    // 一様媒質 + Dirichlet 境界では sin(m pi (i+1)/(N+1)) が差分演算子の厳密な固有関数で、
+    // 1 ステップの振幅比は |1 + d- p| / |1 + d+ p| (近軸は増分形の ADI の式)。
+    // dz -> 0 の連続極限は exp(-k0 n0 dz beta X^2/16 / |1 + (w + i beta/2) X/4|^2)
+    for (int wa = 0; wa <= 2; wa += 2) {
+        const int N = 32;
+        const double d = 0.1e-6, nb = 1.2, beta = 0.1;
+        wabpm_params Q;
+        setup(&Q, N, d, k0, nb);
+        Q.pol = 0;
+        Q.wideangle = wa;
+        Q.dz = 0.02e-6;
+        Q.damp = beta;
+        const std::vector<cplx> m2((size_t)N * N, cplx(nb * nb, 0.0));
+        const int mm[2] = {1, 12};   // 小角 (X = -0.08) とエバネッセント (X = -9.9)
+        double g[2], rel[2], X[2];
+        for (int t = 0; t < 2; t++) {
+            const double q = std::sin(0.5 * M_PI * mm[t] / (N + 1)), l = -4 * q * q / (d * d);
+            X[t] = 2 * l / (k0 * k0 * nb * nb);
+            std::vector<cplx> E((size_t)N * N);
+            double p0 = 0, p1 = 0;
+            for (int iy = 0; iy < N; iy++) {
+                for (int ix = 0; ix < N; ix++) {
+                    E[ix + (size_t)iy * N] = std::sin(M_PI * mm[t] * (ix + 1) / (N + 1))
+                                           * std::sin(M_PI * mm[t] * (iy + 1) / (N + 1));
+                    p0 += std::norm(E[ix + (size_t)iy * N]);
+                }
+            }
+            for (int s = 0; s < 10; s++) wabpm_step(&Q, &E[0], &m2[0]);
+            for (size_t i = 0; i < E.size(); i++) p1 += std::norm(E[i]);
+            g[t] = -std::log(p1 / p0) / (2 * 10 * Q.dz);     // 振幅の減衰定数 [1/m]
+            const double w = (wa == 2) ? 1.0 : 0.0, h = k0 * nb * Q.dz, Y = X[t] / 4;
+            const cplx dp(w, h + beta / 2), dm(w, -h + beta / 2);
+            // 近軸の増分形 : 1 + (d- - d+) p / ((1 + d+ px)(1 + d+ py)), px = py = p/2
+            const double a = (wa == 2) ? std::abs((1.0 + dm * Y) / (1.0 + dp * Y))
+                                       : std::abs(1.0 + (dm - dp) * Y / ((1.0 + dp * (Y / 2)) * (1.0 + dp * (Y / 2))));
+            rel[t] = g[t] / (-std::log(a) / Q.dz) - 1;
+        }
+        char det[192];
+        std::snprintf(det, sizeof(det), "X = %.3f: %.3e /m (rel %+.1e), X = %.2f: %.3e /m (rel %+.1e)",
+                      X[0], g[0], rel[0], X[1], g[1], rel[1]);
+        // 小角成分の減衰は 1 ステップ 1e-6 程度なので、反復法の残差 1e-10 に対し 1e-3 とする
+        check_true(wa ? "evdamp decay rate (unsplit wide-angle)" : "evdamp decay rate (paraxial)",
+                   (std::fabs(rel[0]) < 1e-3) && (std::fabs(rel[1]) < 1e-6) && (g[1] > 100 * g[0]), det);
+    }
+
+    // --- 9. evdamp : 高コントラストの偽の成長モードを止め、導波モードは減らさない ---
+    {
+        const int M = 40;
+        const double d = 0.1e-6;
+        std::vector<cplx> m2((size_t)M * M);
+        for (int iy = 0; iy < M; iy++) {
+            for (int ix = 0; ix < M; ix++) {
+                const double x = coord(ix, M, d), y = coord(iy, M, d);
+                m2[ix + (size_t)iy * M] = ((x * x + y * y) < fib.a * fib.a) ? fib.n1 * fib.n1 : fib.n2 * fib.n2;
+            }
+        }
+        wabpm_params Q;
+        setup(&Q, M, d, k0, 1.18);
+        Q.dz = 0.1e-6;
+        double pw[2], ph[2];   // z = 100um, 50um の電力比
+        for (int t = 0; t < 2; t++) {
+            Q.damp = t ? 0.1 : 0.0;
+            std::vector<cplx> Gx((size_t)M * M), Gy((size_t)M * M);
+            double p0 = 0, p1 = 0;
+            for (int iy = 0; iy < M; iy++) {
+                for (int ix = 0; ix < M; ix++) {
+                    const double x = coord(ix, M, d), y = coord(iy, M, d);
+                    Gx[ix + (size_t)iy * M] = std::exp(-(x * x + y * y) / (fib.a * fib.a));
+                    p0 += std::norm(Gx[ix + (size_t)iy * M]);
+                }
+            }
+            for (int s = 0; s < 1000; s++) {
+                wabpm_fv_step(&Q, &Gx[0], &Gy[0], &m2[0]);
+                if (s == 499) {
+                    double ps = 0;
+                    for (size_t i = 0; i < Gx.size(); i++) ps += std::norm(Gx[i]) + std::norm(Gy[i]);
+                    ph[t] = ps / p0;
+                }
+            }
+            for (size_t i = 0; i < Gx.size(); i++) p1 += std::norm(Gx[i]) + std::norm(Gy[i]);
+            pw[t] = p1 / p0;
+        }
+        // 導波モード (テスト 2 のモード, n0 = neff) の電力
+        wabpm_params P = W;
+        P.n0 = nfv;
+        P.wideangle = 0;
+        P.dz = 0.1e-6;
+        P.damp = 0.1;
+        std::vector<cplx> Px = Ex, Py = Ey;
+        double p0 = 0, p1 = 0;
+        for (int s = 0; s < 100; s++) wabpm_fv_step(&P, &Px[0], &Py[0], &n2[0]);
+        for (size_t i = 0; i < Px.size(); i++) {
+            p0 += std::norm(Ex[i]) + std::norm(Ey[i]);
+            p1 += std::norm(Px[i]) + std::norm(Py[i]);
+        }
+        char det[192];
+        std::snprintf(det, sizeof(det), "Gaussian P/P0 at 50/100um = %.3g/%.3g (off) -> %.3g/%.3g (0.1), HE11 mode 10um P/P0 - 1 = %.1e",
+                      ph[0], pw[0], ph[1], pw[1], p1 / p0 - 1);
+        // 演算子が非正規なので ∫|E|² は保存量ではなく、放射とモードの干渉で 1 の周りを
+        // 数 % ～ 10% 動く。成長の有無は後半 (50 -> 100um) で増えないことで判定する。
+        // モードの減衰は X² に比例し n0 = neff では 0 (残りはモード形の誤差分)
+        check_true("evdamp stops spurious growth", (pw[0] > 10 * ph[0]) && (pw[1] < 1.05 * ph[1]) && (pw[1] < 1.2) && (std::fabs(p1 / p0 - 1) < 1e-4), det);
+    }
+
+    // --- 10. 分離しない広角が収束しない条件でも壊れた界を返さない ---
+    // 1.45 / 空気で dz が小さいと反復が収束しない (dz を広げるのが正しい対処)。
+    // そのときは負の戻り値と、初期推定 (ADI) より残差の小さい界を返すこと
+    {
+        const int M = 64;
+        const double d = 0.0625e-6;
+        wabpm_params Q;
+        setup(&Q, M, d, k0, 1.18);
+        Q.pol = 0;
+        Q.wideangle = 2;
+        Q.dz = 0.05e-6;
+        std::vector<cplx> m2((size_t)M * M), E((size_t)M * M);
+        double p0 = 0, p1 = 0;
+        for (int iy = 0; iy < M; iy++) {
+            for (int ix = 0; ix < M; ix++) {
+                const double x = coord(ix, M, d), y = coord(iy, M, d);
+                m2[ix + (size_t)iy * M] = ((x * x + y * y) < fib.a * fib.a) ? fib.n1 * fib.n1 : fib.n2 * fib.n2;
+                E[ix + (size_t)iy * M] = std::exp(-(x * x + y * y) / (fib.a * fib.a));
+                p0 += std::norm(E[ix + (size_t)iy * M]);
+            }
+        }
+        int nneg = 0;
+        for (int s = 0; s < 5; s++) if (wabpm_step(&Q, &E[0], &m2[0]) < 0) nneg++;
+        for (size_t i = 0; i < E.size(); i++) p1 += std::norm(E[i]);
+        char det[128];
+        std::snprintf(det, sizeof(det), "non-converged %d / 5 steps, P/P0 = %.6f", nneg, p1 / p0);
+        check_true("unsplit wide-angle stays bounded", std::fabs(p1 / p0 - 1) < 0.05, det);
+    }
+
     std::printf("\n%s : %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -230,26 +230,65 @@ static void adi_step(const wabpm_params *W, cplx *E, const cplx *n2, cplx dp, cp
 	delete[] T;
 }
 
-static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
-                        const cplx *n2, cplx dp, cplx dm);
-
-int wabpm_step(const wabpm_params *W, cplx *E, const cplx *n2)
+// 1 ステップの係数 d+ / d-
+//
+// W->damp = β > 0 のときは両方に iβ/(8 k0² n0²) を足す。dz -> 0 で
+//   ∂E/∂z = -i k0 n0 R(X) E,  R(X) = (X/2)/(1 + (w + iβ/2) X/4)   (w = 0 近軸, 1 広角)
+// となり Im R = -(β X²/16)/|1 + (w + iβ/2) X/4|² <= 0、すなわち成分 X が減衰する。
+// 導波・小角成分 (|X| << 1) の減衰は X² に比例して小さく、エバネッセント成分
+// (X < -1) は強く減衰する。近軸 / Pade(1,1) は本来減衰するエバネッセント成分を
+// 振幅 1 のまま運ぶため、半ベクトル / 完全ベクトルの演算子がそこに持つ複素固有値が
+// そのまま成長モードになる。それを止めるための係数 (虚軸伝搬では使わない)。
+static void step_coef(const wabpm_params *W, cplx *dp, cplx *dm)
 {
 	const double k0 = W->k0;
 	const double n0 = W->n0;
-
-	cplx dp, dm;
+	const double b = 0.5 * W->damp;
 	if (W->wideangle) {
-		dp = cplx(1.0,  k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
-		dm = cplx(1.0, -k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
+		*dp = cplx(1.0,  k0 * n0 * W->dz + b) / (4 * k0 * k0 * n0 * n0);
+		*dm = cplx(1.0, -k0 * n0 * W->dz + b) / (4 * k0 * k0 * n0 * n0);
 	}
 	else {
-		dp = cplx(0.0,  W->dz / (4 * k0 * n0));
-		dm = cplx(0.0, -W->dz / (4 * k0 * n0));
+		const double c = b / (4 * k0 * k0 * n0 * n0);
+		*dp = cplx(0.0,  W->dz / (4 * k0 * n0) + c);
+		*dm = cplx(0.0, -W->dz / (4 * k0 * n0) + c);
 	}
+}
 
+static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
+                        const cplx *n2, cplx dp, cplx dm);
+
+// 減衰 (damp > 0) 付きの近軸 1 ステップ : 増分形の ADI
+//
+//   (1 + d+ Px)(1 + d+ Py)(E' - E) = (d- - d+) P E
+//
+// 通常の積の形 (adi_step) は分離誤差 (d+² - d-²) Px Py を持ち、減衰を入れると
+// これが 0 でなくなって、P E = 0 の導波モードまで減衰してしまう (高コントラストでは
+// Px E と Py E が個別に大きい)。増分形では P E = 0 なら厳密に E' = E。
+// 安定性 : d+ = i s, s = δ + c (δ = dz/(4k0n0), c = 減衰) とすると、実固有値
+// px, py (p = px + py, q = px py) に対する増幅率は
+//   ((1 - s²q)² + (c - δ)² p²) / ((1 - s²q)² + (c + δ)² p²) <= 1  (無条件安定)
+// c = 0 では積の形と数学的に同じ (丸めを変えないため damp = 0 では使わない)。
+static void delta_step(const wabpm_params *W, cplx *E, const cplx *n2, cplx dp, cplx dm)
+{
+	const long N = (long)W->Nx * W->Ny;
+	cplx *R = new cplx[N];
+	wabpm_apply_P(W, E, n2, R);
+	for (long i = 0; i < N; i++) R[i] *= (dm - dp);
+	adi_implicit(W, (W->pol == 1), (W->pol == 2), R, n2, dp);
+	for (long i = 0; i < N; i++) E[i] += R[i];
+	delete[] R;
+}
+
+static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cplx dp, cplx dm);
+
+int wabpm_step(const wabpm_params *W, cplx *E, const cplx *n2)
+{
+	cplx dp, dm;
+	step_coef(W, &dp, &dm);
 	if (W->wideangle == 2) return unsplit_step(W, 0, E, NULL, n2, dp, dm);
-	adi_step(W, E, n2, dp, dm);
+	if (!W->wideangle && (W->damp > 0)) delta_step(W, E, n2, dp, dm);
+	else                                adi_step(W, E, n2, dp, dm);
 	return 1;
 }
 
@@ -450,19 +489,55 @@ static int fv_adi(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cpl
 
 int wabpm_fv_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2)
 {
-	const double k0 = W->k0;
-	const double n0 = W->n0;
 	cplx dp, dm;
-	if (W->wideangle) {
-		dp = cplx(1.0,  k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
-		dm = cplx(1.0, -k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
-	}
-	else {
-		dp = cplx(0.0,  W->dz / (4 * k0 * n0));
-		dm = cplx(0.0, -W->dz / (4 * k0 * n0));
-	}
+	step_coef(W, &dp, &dm);
 	if (W->wideangle == 2) return unsplit_step(W, 1, Ex, Ey, n2, dp, dm);
+	if (!W->wideangle && (W->damp > 0)) return fv_delta_step(W, Ex, Ey, n2, dp, dm);
 	return fv_adi(W, Ex, Ey, n2, dp, dm);
+}
+
+// delta_step の完全ベクトル版。増分 F = E' - E について
+//   (1 + d+ D) F^{k+1} = (d- - d+)(D + C) E - d+ C F^k   (D の逆は ADI 分解)
+// を不動点反復で解く (初期値 F = 0)。戻り値は反復回数 (収束しなければ負)
+static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cplx dp, cplx dm)
+{
+	const long N = (long)W->Nx * W->Ny;
+	const int  maxit = 50;
+	const double tol2 = 1e-24;   // 電界に対する相対変化 1e-12 (fv_adi と同じ)
+	cplx *buf = new cplx[(size_t)N * 8]();
+	cplx *Rx = buf,         *Ry = buf + N,     *Fx = buf + 2 * N, *Fy = buf + 3 * N;
+	cplx *cx = buf + 4 * N, *cy = buf + 5 * N, *Gx = buf + 6 * N, *Gy = buf + 7 * N;
+
+	wabpm_fv_apply_P(W, Ex, Ey, n2, Rx, Ry);
+	double nrm = 0;
+	for (long i = 0; i < N; i++) {
+		Rx[i] *= (dm - dp);
+		Ry[i] *= (dm - dp);
+		nrm += std::norm(Ex[i]) + std::norm(Ey[i]);
+	}
+	int it;
+	for (it = 1; it <= maxit; it++) {
+		apply_cross(W, n2, Fx, Fy, cx, cy);
+		for (long i = 0; i < N; i++) {
+			Gx[i] = Rx[i] - dp * cx[i];
+			Gy[i] = Ry[i] - dp * cy[i];
+		}
+		adi_implicit(W, 1, 0, Gx, n2, dp);
+		adi_implicit(W, 0, 1, Gy, n2, dp);
+		double dif = 0;
+		for (long i = 0; i < N; i++) {
+			dif += std::norm(Gx[i] - Fx[i]) + std::norm(Gy[i] - Fy[i]);
+			Fx[i] = Gx[i];
+			Fy[i] = Gy[i];
+		}
+		if (dif <= tol2 * nrm) break;
+	}
+	for (long i = 0; i < N; i++) {
+		Ex[i] += Fx[i];
+		Ey[i] += Fy[i];
+	}
+	delete[] buf;
+	return (it <= maxit) ? it : -maxit;
 }
 
 int wabpm_fv_imagdist_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, int backward_euler)
@@ -496,6 +571,9 @@ void wabpm_fv_apply_P(const wabpm_params *W, const cplx *Ex, const cplx *Ey,
 // BiCGSTAB で解く (A - M = -d+^2 Px Py なので M は A の良い近似)。
 // P が実対称 (スカラー・無損失) なら |1 + d- p| = |1 + d+ p| (d- = conj(d+)) で
 // ユニタリ、すなわち電力を厳密に保存する。初期推定は従来の ADI の 1 ステップ。
+// 高コントラストで dz が小さいと A の固有値 1 + X/4 + i(k0 n0 dz)X/4 が X = -4 付近で
+// 0 に近づき、反復が増えるか収束しない。その場合は残差が最小だった反復値を返す
+// (初期推定の ADI より残差は悪くならない)。戻り値が負になるので呼び出し側で警告する。
 // 完全ベクトル (fv = 1) では P に交差項 Pxy / Pyx も含める (前処理は対角ブロック)。
 // ===================================================================
 
@@ -554,13 +632,14 @@ static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
 	const long N = Nx * W->Ny;
 	const long M = fv ? (2 * N) : N;
 	const long rows = M / Nx;
-	const int    maxit = 200;
+	const int    maxit = 500;
 	const double tol2  = 1e-20;   // 相対残差 1e-10 の 2 乗
 
-	cplx *buf = new cplx[(size_t)M * 9];
+	cplx *buf = new cplx[(size_t)M * 10];
 	cplx *x  = buf,         *b = buf + M,     *r = buf + 2 * M;
 	cplx *r0 = buf + 3 * M, *p = buf + 4 * M, *v = buf + 5 * M;
 	cplx *t  = buf + 6 * M, *y = buf + 7 * M, *z = buf + 8 * M;
+	cplx *best = buf + 9 * M;   // 残差が最小だった反復値
 
 	for (long i = 0; i < N; i++) x[i] = Ex[i];
 	if (fv) for (long i = 0; i < N; i++) x[N + i] = Ey[i];
@@ -580,11 +659,14 @@ static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
 	const double bn = dot(Nx, rows, b, b).real();
 	int it = 0, ok = 0, restart = 1;
 	cplx rho = 1, alpha = 1, omega = 1;
+	double rbest = 0;
 	if (bn <= 0) ok = 1;   // 界が 0
 	else {
 		apply_shifted(W, fv, n2, dp, x, r);
 		for (long i = 0; i < M; i++) r[i] = b[i] - r[i];
-		if (dot(Nx, rows, r, r).real() <= tol2 * bn) ok = 1;
+		rbest = dot(Nx, rows, r, r).real();
+		if (rbest <= tol2 * bn) ok = 1;
+		for (long i = 0; i < M; i++) best[i] = x[i];
 	}
 	while (!ok && (it < maxit)) {
 		it++;
@@ -620,7 +702,11 @@ static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
 		}
 		const double rn = dot(Nx, rows, r, r).real();
 		if (rn <= tol2 * bn) { ok = 1; break; }
-		if (!(rn < 1e300)) break;   // 発散・NaN
+		if (!(rn < 1e6 * bn)) break;   // 発散・NaN
+		if (rn < rbest) {
+			rbest = rn;
+			for (long i = 0; i < M; i++) best[i] = x[i];
+		}
 		const cplx rho1 = dot(Nx, rows, r0, r);
 		// 影の残差とほぼ直交したら (破綻)、現在の残差から始め直す
 		if ((std::norm(rho1) <= 1e-28 * rn * dot(Nx, rows, r0, r0).real()) || (std::abs(omega) == 0)) {
@@ -635,8 +721,9 @@ static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
 		for (long i = 0; i < M; i++) p[i] = r[i] + beta * (p[i] - omega * v[i]);
 	}
 
-	for (long i = 0; i < N; i++) Ex[i] = x[i];
-	if (fv) for (long i = 0; i < N; i++) Ey[i] = x[N + i];
+	const cplx *res = ok ? x : best;
+	for (long i = 0; i < N; i++) Ex[i] = res[i];
+	if (fv) for (long i = 0; i < N; i++) Ey[i] = res[N + i];
 	delete[] buf;
 	return ok ? ((it > 0) ? it : 1) : -((it > 0) ? it : 1);
 }

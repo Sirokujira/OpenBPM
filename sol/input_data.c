@@ -75,6 +75,7 @@ int input_data(FILE *fp)
 	BPM.pol = 0;      // scalar
 	BPM.polAngle = 0; // full-vector の入射偏波角 [deg] (0 = x 偏波)
 	BPM.wideangle = 0;
+	BPM.evdamp = 0;     // エバネッセント成分の減衰 (0 = なし)
 	BPM.tiltx = BPM.tilty = 0;
 	BPM.frames = 0;   // 0 = スナップショット記録なし
 	BPM.framesComplex = 0;
@@ -547,6 +548,16 @@ int input_data(FILE *fp)
 			}
 			BPM.wideangle = atoi(token[2]);
 		}
+		else if (!strcmp(strkey, "evdamp")) {
+			// evdamp = <beta> : エバネッセント成分の減衰係数 (無次元, 0 = なし)。
+			//   高コントラストの半ベクトル / 完全ベクトルで偽の成長モードを止める (目安 0.05)
+			char *endp = NULL;
+			BPM.evdamp = strtod(token[2], &endp);
+			if ((endp == token[2]) || (*endp != '\0') || !(BPM.evdamp >= 0) || (BPM.evdamp > 1)) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "beamtilt")) {
 			// beamtilt = <theta_x[deg]> [<theta_y[deg]>] : 入射ビームの傾き
 			BPM.tiltx = atof(token[2]);
@@ -851,6 +862,13 @@ int input_data(FILE *fp)
 	// 交差項の 4 隅の点も鏡像側を必要とするため。bpm/wabpm.cpp 参照)
 	if ((BPM.pol == 3) && (BPM.symx || BPM.symy)) {
 		printf("*** invalid polarization data : 'polarization = full' cannot be combined with 'symmetry'\n");
+		return 1;
+	}
+
+	// 減衰付きの係数を ADI 分離の広角 (wideangle = 1) に使うと、分離誤差で導波モードまで
+	// 減衰する。近軸 (増分形) か分離しない広角 (wideangle = 2) だけを許す
+	if ((BPM.evdamp > 0) && (BPM.wideangle == 1)) {
+		printf("*** invalid evdamp data : 'evdamp' cannot be combined with 'wideangle = 1' (use 0 or 2)\n");
 		return 1;
 	}
 

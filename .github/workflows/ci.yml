@@ -289,6 +289,19 @@ jobs:
           if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
           python3 "$GITHUB_WORKSPACE/tools/check_diagonal_tilt.py" time_series_data.h5
 
+      # エバネッセント成分の減衰 (evdamp) : 高コントラスト細線のガウシアン励振が発散せず
+      # HE11 に落ち着くこと。Ey の電力比が厳密場 1.0549e-2 の ±5% (発散すると 0.36)
+      - name: Smoke test — evanescent damping (high-contrast Gaussian launch)
+        run: |
+          mkdir -p /tmp/smoke-evd && cp "$GITHUB_WORKSPACE/data/sample/nanowire_evdamp.ofd" /tmp/smoke-evd/
+          cd /tmp/smoke-evd
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out nanowire_evdamp.ofd
+          grep -q "normal end" obpm.log
+          awk '/Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f " (spurious growth?)"; exit 1 }
+               print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
+               END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -570,6 +583,19 @@ jobs:
           if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
           python3 "$GITHUB_WORKSPACE/tools/check_diagonal_tilt.py" time_series_data.h5
 
+      # エバネッセント成分の減衰 (evdamp) : 高コントラスト細線のガウシアン励振が発散せず
+      # HE11 に落ち着くこと。Ey の電力比が厳密場 1.0549e-2 の ±5% (発散すると 0.36)
+      - name: Smoke test — evanescent damping (high-contrast Gaussian launch)
+        run: |
+          mkdir -p /tmp/smoke-evd && cp "$GITHUB_WORKSPACE/data/sample/nanowire_evdamp.ofd" /tmp/smoke-evd/
+          cd /tmp/smoke-evd
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out nanowire_evdamp.ofd
+          grep -q "normal end" obpm.log
+          awk '/Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f " (spurious growth?)"; exit 1 }
+               print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
+               END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -775,6 +801,15 @@ jobs:
                if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
                END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
                print "full-vector OK: neff = " v ", Ey fraction = " f }' obpm.log
+          # エバネッセント成分の減衰 (evdamp) : ガウシアン励振が発散せず HE11 に落ち着くこと
+          mkdir -p ../smoke-evd && cd ../smoke-evd
+          cp ../data/sample/nanowire_evdamp.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out nanowire_evdamp.ofd
+          grep -q "normal end" obpm.log
+          awk '/Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f " (spurious growth?)"; exit 1 }
+               print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
+               END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
           # テーパ/ツイスト (座標変換) : 合計回転角のログと断熱的な電力保存を判定する
           mkdir -p ../smoke-tt && cd ../smoke-tt
           cp ../data/sample/taper_twist.ofd .

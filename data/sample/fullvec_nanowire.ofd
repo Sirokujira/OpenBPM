@@ -21,7 +21,7 @@
 # 注意 (既知の制約, docs/implementation-checklist.md 第 24 回):
 #   このような空気クラッド級の高コントラスト 2D 構造では、ガウシアン励振や広角
 #   (wideangle = 1) で偽の成長モードが現れる (半ベクトルと共通の性質)。
-#   モード励振 + 近軸で使うこと
+#   ガウシアン励振では evdamp を併用すること (nanowire_evdamp.ofd, 第 27 回)
 OpenBPM 2 2
 title = full-vector BPM : silica nanowire in air (HE11)
 

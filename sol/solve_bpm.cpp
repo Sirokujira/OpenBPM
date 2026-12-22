@@ -1238,7 +1238,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     }
     pinRaw = P->precisePower;   // 伝搬開始時の生の |E|^2 和 (透過率の分母)
 
-    if (BPM.pol || BPM.wideangle) {
+    if (BPM.pol || BPM.wideangle || (BPM.evdamp > 0)) {
         // ============================================================
         // 拡張パス : 広角 BPM (Pade(1,1)) / 半ベクトル BPM (倍精度)
         // 屈折率項を演算子の内部に含めるため、位相 multiplier ではなく
@@ -1259,6 +1259,12 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             fprintf(stdout, "%s\n", str);
         }
 
+        if (BPM.evdamp > 0) {
+            sprintf(str, "evdamp : evanescent-wave damping coefficient = %g", BPM.evdamp);
+            if (io) fprintf(fp, "%s\n", str);
+            fprintf(stdout, "%s\n", str);
+        }
+
         wabpm_params W;
         W.Nx = Nx;
         W.Ny = Ny;
@@ -1269,6 +1275,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         W.n0 = P->n_0;
         W.wideangle = BPM.wideangle;
         W.pol = BPM.pol;
+        W.damp = BPM.evdamp;
         W.symx = BPM.symx;
         W.symy = BPM.symy;
         // PML (複素座標伸長) : 近軸パスと同じ係数を拡張パスにも渡す
@@ -1462,7 +1469,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             fprintf(stdout, "%s\n", str);
             if (waNonConv > 0) {
                 sprintf(str, "*** warning : unsplit wide-angle iteration did not converge in %ld step(s)."
-                             " Reduce dz or the index contrast, or use wideangle = 1.", waNonConv);
+                             " Increase dz (small dz makes the system nearly singular at high contrast)"
+                             " or use wideangle = 0.", waNonConv);
                 if (io) fprintf(fp, "%s\n", str);
                 fprintf(stdout, "%s\n", str);
             }

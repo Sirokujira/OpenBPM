@@ -430,6 +430,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	        {BPM.pol == 3,             "polarization = full (CUDA 版は未対応 : スカラーとして計算します。CPU 版 obpm を使用してください)"},
 	        // 分離しない Pade(1,1) は CPU 版のみ。CUDA 版は従来の ADI 分離で計算する
 	        {BPM.wideangle == 2,       "wideangle = 2 (CUDA 版は未対応 : wideangle = 1 (ADI 分離) として計算します。CPU 版 obpm を使用してください)"},
+	        {(BPM.evdamp > 0) && BPM.wideangle, "evdamp (CUDA 版は近軸のみ対応 : wideangle = 2 との併用は CPU 版 obpm を使用してください)"},
 	    };
 	    for (size_t n = 0; n < sizeof(ignored) / sizeof(ignored[0]); n++) {
 	        if (ignored[n].cond) {
@@ -443,6 +444,14 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	    // 「無視される」と誤って警告すると正しい結果まで捨てられてしまう。
 	    if ((NTpaB > 0) || (PowerSweep.npoints > 0)) {
 	        sprintf(str, "*** note : tpa / powersweep are implemented in the CUDA solver"
+	                     " but not yet validated on real GPU hardware."
+	                     " Cross-check against the CPU solver (obpm) if accuracy matters.");
+	        if (io) fprintf(fp, "%s\n", str);
+	        fprintf(stdout, "%s\n", str);
+	    }
+	    // evdamp (近軸) も実装済みだが実機未検証
+	    if ((BPM.evdamp > 0) && !BPM.wideangle) {
+	        sprintf(str, "*** note : evdamp is implemented in the CUDA solver"
 	                     " but not yet validated on real GPU hardware."
 	                     " Cross-check against the CPU solver (obpm) if accuracy matters.");
 	        if (io) fprintf(fp, "%s\n", str);
@@ -1105,7 +1114,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	}
 	pinRaw = P->precisePower;   // 伝搬開始時の生の |E|^2 和 (透過率の分母, CPU 版と同一)
 
-	if (BPM.pol || BPM.wideangle) {
+	if (BPM.pol || BPM.wideangle || (BPM.evdamp > 0)) {
 		// ============================================================
 		// 拡張パス : 広角 BPM (Pade(1,1)) / 半ベクトル BPM (倍精度, bpm/wabpm.cu)
 		// 屈折率項を演算子の内部に含めるため、一般化 ADI で伝搬する。
@@ -1117,6 +1126,12 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		if (io) fprintf(fp, "%s\n", str);
 		fprintf(stdout, "%s\n", str);
 
+		if ((BPM.evdamp > 0) && !BPM.wideangle) {
+			sprintf(str, "evdamp : evanescent-wave damping coefficient = %g", BPM.evdamp);
+			if (io) fprintf(fp, "%s\n", str);
+			fprintf(stdout, "%s\n", str);
+		}
+
 		wabpm_params W;
 		W.Nx = Nx;
 		W.Ny = Ny;
@@ -1127,6 +1142,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		W.n0 = P->n_0;
 		W.wideangle = (BPM.wideangle ? 1 : 0);   // 2 (分離なし) は未対応 -> 1 として計算
 		W.pol = BPM.pol;
+		W.damp = (BPM.wideangle ? 0 : BPM.evdamp);   // 広角の分離形では導波モードまで減衰するため使わない
 		W.symx = BPM.symx;
 		W.symy = BPM.symy;
 		// PML (複素座標伸長) : 近軸パスと同じ係数を拡張パスにも渡す

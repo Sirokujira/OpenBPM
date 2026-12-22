@@ -36,6 +36,8 @@ struct wabpm_params {
 	const std::complex<double> *gxp = nullptr;
 	const std::complex<double> *gym = nullptr;
 	const std::complex<double> *gyp = nullptr;
+	// エバネッセント成分の減衰係数 β (無次元, 0 = なし)。bpm/wabpm.cpp の step_coef 参照
+	double damp = 0;
 };
 
 // 1 ステップ伝搬 (E, n2 は Nx*Ny, 行優先 [iy*Nx+ix])
