@@ -644,6 +644,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     int nModesFound = 0;
     std::complex<double> *modeFields = NULL;
     double *modeNeff = NULL;
+    const int ncomp = (BPM.pol == 3) ? 2 : 1;   // モード 1 本あたりの電界成分数 (Ex / Ex, Ey)
 
     // |E(x,y)|^2 スナップショット (frames = interval 指定時のみ, /field/frames へ出力)
     const int  frameInterval = BPM.frames;
@@ -1014,6 +1015,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     //   excite 指定時は入射ビームを基本モードで置き換える (モード整合励振)。
     //   曲げ (bend) は反映しない (直線導波路の入力断面のモード)。
     //   半ベクトルの deflation は近似のためスカラー演算子で解析する。
+    //   完全ベクトル (polarization = full) では Ex / Ey を結合した演算子のモードを
+    //   求める (bpm/vmodes.cpp)。modeFields は 1 モードあたり Ex, Ey の順に 2 成分。
     //   launch = mode と併用した場合、励振は launch (重ね合わせ可) を優先し
     //   excite は無視する (解析と /modes・/trace/overlap 出力は行う)。
     // ============================================================
@@ -1053,20 +1056,30 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         const double mu_max = k0 * k0 * (nmax * nmax - nthr2m);
         Wm.dz = (mu_max > 0) ? (2.0 * k0 * P->n_0 / mu_max) : (10.0 * P->dx);
 
-        modeFields = new std::complex<double>[(size_t)BPM.nmodes * NN2];
+        modeFields = new std::complex<double>[(size_t)BPM.nmodes * NN2 * ncomp];
         modeNeff = new double[BPM.nmodes];
-        nModesFound = wabpm_find_modes(&Wm, n2m, BPM.nmodes, 20000, 1e-12,
-                                       modeFields, modeNeff);
+        nModesFound = fullvec
+            ? wabpm_fv_find_modes(&Wm, n2m, BPM.nmodes, 500, 1e-9, modeFields, modeNeff)
+            : wabpm_find_modes(&Wm, n2m, BPM.nmodes, 20000, 1e-12, modeFields, modeNeff);
         delete[] n2m;
 
-        sprintf(str, "modes : %d / %d converged (imaginary-distance BPM, scalar)",
-                nModesFound, BPM.nmodes);
+        sprintf(str, "modes : %d / %d converged (%s)", nModesFound, BPM.nmodes,
+                fullvec ? "block Davidson, full-vector" : "imaginary-distance BPM, scalar");
         if (io) fprintf(fp, "%s\n", str);
         fprintf(stdout, "%s\n", str);
         for (int m = 0; m < nModesFound; m++) {
             sprintf(str, "mode %d : neff = %.6f", m + 1, modeNeff[m]);
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
+            if (fullvec) {
+                double py = 0;   // 和 (|Ex|^2 + |Ey|^2) は 1 に正規化済み
+                for (long i = 0; i < NN2; i++) {
+                    py += std::norm(modeFields[(((size_t)m * 2) + 1) * NN2 + i]);
+                }
+                sprintf(str, "mode %d : Ey power fraction = %.6e", m + 1, py);
+                if (io) fprintf(fp, "%s\n", str);
+                fprintf(stdout, "%s\n", str);
+            }
         }
 
         // モード整合励振 : 入射ビームを基本モードで置き換える。
@@ -1081,25 +1094,48 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             const double volt = (NFeed > 0) ? Feed[0].volt : 1;
             const double ktx = k0 * P->n_0 * sin(BPM.tiltx * DTOR);
             const double kty = k0 * P->n_0 * sin(BPM.tilty * DTOR);
+            // 完全ベクトル : モード 1, 2 が縮退していれば (円形・正方形コアの 2 偏波)
+            // 偏波角で cos / sin に合成する。縮退していなければモード 1 だけを使う
+            const int degen = fullvec && (nModesFound > 1) && (fabs(modeNeff[0] - modeNeff[1]) < 1e-7);
+            const double c1 = degen ? cos(BPM.polAngle * DTOR) : 1.0;
+            const double c2 = degen ? sin(BPM.polAngle * DTOR) : 0.0;
+            if (fullvec && !degen && (BPM.polAngle != 0)) {
+                sprintf(str, "*** warning : polarization angle is ignored by modes = ... excite"
+                             " because mode 1 is not degenerate (the mode has its own polarization).");
+                if (io) fprintf(fp, "%s\n", str);
+                fprintf(stdout, "%s\n", str);
+            }
+            auto mfield = [&](long i) {   // i < NN2 : Ex, i >= NN2 : Ey
+                return degen ? ((c1 * modeFields[i]) + (c2 * modeFields[(NN2 * 2) + i])) : modeFields[i];
+            };
             double mmax = 0;
             for (long i = 0; i < NN2; i++) {
-                mmax = MAX(mmax, std::abs(modeFields[i]));
+                mmax = MAX(mmax, fullvec ? sqrt(std::norm(mfield(i)) + std::norm(mfield(NN2 + i)))
+                                         : std::abs(modeFields[i]));
             }
             const double scale = (mmax > 0) ? (volt / mmax) : 1;
             double power = 0;
             for (int iy = 0; iy < P->Ny; iy++) {
                 for (int ix = 0; ix < P->Nx; ix++) {
                     const long i = ix + (long)iy * P->Nx;
-                    const std::complex<double> a = scale * modeFields[i];
+                    const std::complex<double> a = scale * mfield(i);
                     const double ph = -(ktx * (Xc[ix] - xc0)) - (kty * (Yc[iy] - yc0));
                     const std::complex<double> e =
                         a * std::complex<double>(cos(ph), sin(ph));
                     floatcomplex ef = {(float)e.real(), (float)e.imag()};
                     P->E1[i] = ef;
                     power += std::norm(e);
+                    if (fullvec) {
+                        const std::complex<double> ey =
+                            (scale * mfield(NN2 + i)) * std::complex<double>(cos(ph), sin(ph));
+                        floatcomplex eyf = {(float)ey.real(), (float)ey.imag()};
+                        E1y[i] = eyf;
+                        power += std::norm(ey);
+                    }
                 }
             }
             P->precisePower = power;
+            if (fullvec) fvLaunched = 1;   // Ey は設定済み (偏波角で分配し直さない)
             sprintf(str, "modes : mode-matched excitation with mode 1 (peak amp = %g)", volt);
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
@@ -1432,8 +1468,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                              [&](int ix, int iy) { return inten(ix + (long)iy * P->Nx); },
                              &trPower[t], &trPeak[t], &trCx[t], &trCy[t], &trWx[t], &trWy[t]);
                 if (trOverlap) {
-                    computeOverlap(nModesFound, (long)P->Nx * P->Ny, modeFields,
-                                   [&](long i) { return Ed[i]; }, &trOverlap[t], ntr);
+                    // 完全ベクトルでは Ex, Ey を続けた 2N 要素の内積を取る
+                    const long NN = (long)P->Nx * P->Ny;
+                    computeOverlap(nModesFound, NN * ncomp, modeFields,
+                                   [&](long i) { return (i < NN) ? Ed[i] : Ey[i - NN]; }, &trOverlap[t], ntr);
                 }
             }
 
@@ -1933,16 +1971,19 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         char dsname[32];
         for (int m = 0; m < nModesFound; m++) {
             // モードは実数 (無損失断面) だが規約に合わせ実部を格納する
+            // 完全ベクトルでは mode<i> が Ex、mode<i>_y が Ey
+            for (int c = 0; c < ncomp; c++) {
             for (long i = 0; i < NN2; i++) {
-                tmp[i] = (float)modeFields[(size_t)m * NN2 + i].real();
+                tmp[i] = (float)modeFields[(((size_t)m * ncomp) + c) * NN2 + i].real();
             }
             hsize_t mdims[2] = {(hsize_t)P->Ny, (hsize_t)P->Nx};
-            sprintf(dsname, "mode%d", m + 1);
+            sprintf(dsname, (c == 0) ? "mode%d" : "mode%d_y", m + 1);
             dataspace_id = H5Screate_simple(2, mdims, NULL);
             dataset_id = H5Dcreate(modes_group_id, dsname, H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, tmp);
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);
+            }
         }
         free(tmp);
         {

@@ -1,0 +1,36 @@
+# OpenBPM sample : 完全ベクトルのモード解析 (modes + polarization = full)
+#
+# 空気中のシリカ細線 (n = 1.45, 半径 a = 0.8um, 波長 1.55um, V = 3.41) の導波モード。
+# スカラーでは LP01 と LP11 の 2 種類だが、ベクトルでは LP11 群が分裂する。
+#
+# 期待される neff (括弧内は Snyder & Love の厳密解。差は階段近似で格子に対し 1 次収束):
+#   モード 1, 2 : HE11 (x 偏波, y 偏波。縮退)  1.318084 (1.316432)
+#   モード 3    : TE01 (方位角方向の電界)       1.156928 (1.152919)
+#   モード 4    : TM01 (動径方向の電界)         1.111979 (1.107857)
+#   モード 5, 6 : HE21 (2 重)                   1.101524, 1.101003 (1.098415)
+#                 正方格子では 4 回対称のため 2 本がわずかに分裂する
+#   /modes/mode<i> に Ex、/modes/mode<i>_y に Ey を出力する。
+#   excite によりモード 1 (HE11x) で励振するので overlap eta_1 は 1 のまま保たれる。
+OpenBPM 2 2
+title = vector modes of a silica nanowire
+
+xmesh = -2e-6 80 2e-6
+ymesh = -2e-6 80 2e-6
+zmesh = 0 50 5e-6
+
+material = 1 1.0 0 1 0
+material = 1 2.1025 0 1 0
+geometry = 2 1 -2e-6 2e-6 -2e-6 2e-6 0 5e-6
+geometry = 3 13 -0.8e-6 0.8e-6 -0.8e-6 0.8e-6 0 5e-6
+
+feed = Z 0 0 0 1 0 0
+beam = 0.8e-6
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+refindex = 1.318
+polarization = full 0
+modes = 6 excite
+
+end

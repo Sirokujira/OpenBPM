@@ -61,6 +61,7 @@ LP モード、GI 自己集束ピッチ、チルト変位) は `.claude/rules/ph
 | `bpm/FDBPMpropagator.c/.cu` | スカラー近軸カーネル (BPM-MATLAB 移植) |
 | `bpm/wabpm.cpp/.cu` | 広角/半ベクトルの一般化 ADI (倍精度) |
 | `bpm/modes.cpp` | モードソルバ (虚軸伝搬法)。`launch = mode` と `modes = <n>` から使用 |
+| `bpm/vmodes.cpp` | 完全ベクトルのモードソルバ (ブロック Davidson 法, Eigen 使用)。`polarization = full` の `modes = <n>` から使用 |
 | `sol/input_data.c` | .ofd パーサ。BPM 拡張キーワードもここ |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `tests/` | ctest 11 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN/モードビート/波長掃引) |

@@ -95,6 +95,12 @@ void wabpm_fv_apply_P(const wabpm_params *W, const std::complex<double> *Ex,
 int wabpm_fv_find_mode(const wabpm_params *W, const std::complex<double> *n2, int pol_in,
                        int maxIter, double tol, std::complex<double> *Ex,
                        std::complex<double> *Ey, double *neff);
+// 完全ベクトルの導波モードを neff の降順に nModes 個まで求める (bpm/vmodes.cpp)。
+//   modes : nModes * 2 * (Nx*Ny) [出力, 各モード Ex, Ey の順。|Ex|^2 + |Ey|^2 の和で正規化]
+//   tol   : 残差 |P x - mu x| / k0^2 のしきい値 (neff^2 の単位)
+//   戻り値は収束したモード数。モードは一般に互いに直交しない (P が自己共役でないため)
+int wabpm_fv_find_modes(const wabpm_params *W, const std::complex<double> *n2, int nModes,
+                        int maxIter, double tol, std::complex<double> *modes, double *neff);
 
 #endif
 

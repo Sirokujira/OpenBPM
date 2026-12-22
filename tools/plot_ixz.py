@@ -56,6 +56,10 @@ def main():
         ixz = f["/field/Ixz"][:] if "/field/Ixz" in f else None
         er = f["/field/Efinal_r"][:]
         ei = f["/field/Efinal_i"][:]
+        # 完全ベクトル (polarization = full) のときだけ存在する Ey 成分
+        ey2 = None
+        if "/field/Efinal_y_r" in f and "/field/Efinal_y_i" in f:
+            ey2 = f["/field/Efinal_y_r"][:] ** 2 + f["/field/Efinal_y_i"][:] ** 2
         n_out = f["/field/n_out_r"][:] if "/field/n_out_r" in f else None
         frames = f["/field/frames"][:] if "/field/frames" in f else None
         # 各フレームの z 位置 (ソルバーが座標として書き出す)。
@@ -76,13 +80,19 @@ def main():
         # モード結合率 (nModes x ntr)。`modes = <n>` 指定時のみ存在する
         overlap = f["/trace/overlap"][:] if "/trace/overlap" in f else None
         mode_fields = []
+        mode_fields_y = []   # 完全ベクトルのモードの Ey 成分
         mode_neff = []
         if "/modes" in f:
             mode_neff = list(np.asarray(f["/modes/neff"]))
             for m in range(len(mode_neff)):
                 mode_fields.append(f[f"/modes/mode{m + 1}"][:])
+                if f"/modes/mode{m + 1}_y" in f:
+                    mode_fields_y.append(f[f"/modes/mode{m + 1}_y"][:])
 
     Ifinal = er ** 2 + ei ** 2
+    Iex = Ifinal
+    if ey2 is not None:
+        Ifinal = Iex + ey2   # 全強度 |Ex|^2 + |Ey|^2 (/field/Ixz・/trace と同じ定義)
     Ny, Nx = Ifinal.shape
 
     def scale(I):
@@ -135,6 +145,23 @@ def main():
     fig.savefig(f"{prefix}_final.png", dpi=150)
     plt.close(fig)
     print(f"wrote {prefix}_final.png")
+
+    # --- 最終電界の成分別表示 (完全ベクトルのみ) ---
+    if ey2 is not None:
+        fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+        total = Ifinal.sum()
+        for ax, I, name in ((axes[0], Iex, "Ex"), (axes[1], ey2, "Ey")):
+            im = ax.imshow(scale(I), origin="lower", extent=extent_xy(), cmap="inferno")
+            frac = 100 * I.sum() / total if total > 0 else 0.0
+            ax.set_title(f"|{name}(x, y)|^2" + (" [dB]" if args.db else "")
+                         + f"  ({frac:.3g}% of power)")
+            ax.set_xlabel(f"x [{unit}]")
+            ax.set_ylabel(f"y [{unit}]")
+            fig.colorbar(im, ax=ax)
+        fig.tight_layout()
+        fig.savefig(f"{prefix}_final_xy.png", dpi=150)
+        plt.close(fig)
+        print(f"wrote {prefix}_final_xy.png")
 
     # --- z ごとのスカラー推移 (/trace) ---
     if trace.get("z") is not None and len(trace["z"]) > 1:
@@ -198,7 +225,36 @@ def main():
         print(f"wrote {prefix}_overlap.png ({overlap.shape[0]} modes)")
 
     # --- 導波モード形状 (/modes) ---
-    if mode_fields:
+    if mode_fields and len(mode_fields_y) == len(mode_fields):
+        # 完全ベクトル : 1 モード 1 行で Ex, Ey, 横電界の向き (矢印) を並べる
+        nm = len(mode_fields)
+        fig, axes = plt.subplots(nm, 3, figsize=(15, 4.5 * nm), squeeze=False)
+        x0, x1, y0, y1 = extent_xy()
+        xs = x0 + (np.arange(Nx) + 0.5) * (x1 - x0) / Nx
+        ys = y0 + (np.arange(Ny) + 0.5) * (y1 - y0) / Ny
+        st = max(1, max(Nx, Ny) // 24)
+        for m, (fx, fy, ne) in enumerate(zip(mode_fields, mode_fields_y, mode_neff)):
+            # Ex と Ey は同じ色尺度にする (成分の大きさを比べられるように)
+            vmax = max(np.abs(fx).max(), np.abs(fy).max())
+            for ax, fld, name in ((axes[m][0], fx, "Ex"), (axes[m][1], fy, "Ey")):
+                im = ax.imshow(fld, origin="lower", extent=extent_xy(),
+                               cmap="RdBu_r", vmin=-vmax, vmax=vmax)
+                ax.set_title(f"mode {m + 1} {name}  (neff = {ne:.6f})")
+                fig.colorbar(im, ax=ax)
+            ax = axes[m][2]
+            im = ax.imshow(fx ** 2 + fy ** 2, origin="lower", extent=extent_xy(), cmap="Greys")
+            fig.colorbar(im, ax=ax)
+            ax.quiver(xs[st // 2::st], ys[st // 2::st], fx[st // 2::st, st // 2::st],
+                      fy[st // 2::st, st // 2::st], color="tab:red", scale=12 * vmax)
+            ax.set_title(f"mode {m + 1} |E|^2 and field direction")
+            for ax in axes[m]:
+                ax.set_xlabel(f"x [{unit}]")
+                ax.set_ylabel(f"y [{unit}]")
+        fig.tight_layout()
+        fig.savefig(f"{prefix}_modes.png", dpi=150)
+        plt.close(fig)
+        print(f"wrote {prefix}_modes.png ({nm} full-vector modes)")
+    elif mode_fields:
         nm = len(mode_fields)
         ncols_m = min(nm, 3)
         nrows_m = (nm + ncols_m - 1) // ncols_m

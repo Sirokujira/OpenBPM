@@ -302,6 +302,21 @@ jobs:
                print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
                END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
 
+      # 完全ベクトルのモード解析 : HE11 x2 / TE01 / TM01 / HE21 x2 の neff を厳密解と比較し
+      # (階段近似の誤差込みで ±5e-3)、モード 1 で励振した伝搬が形を保つこと (eta_1 > 0.999)
+      - name: Smoke test — full-vector mode analysis (HE11 / TE01 / TM01 / HE21)
+        run: |
+          mkdir -p /tmp/smoke-vmodes && cp "$GITHUB_WORKSPACE/data/sample/vector_modes.ofd" /tmp/smoke-vmodes/
+          cd /tmp/smoke-vmodes
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk 'BEGIN { split("1.316432 1.316432 1.152919 1.107857 1.098415 1.098415", ex, " ") }
+               /^mode [0-9]+ : neff/ { m = $2 + 0; e = $NF - ex[m]; if (e < 0) e = -e
+               if (e > 5e-3) { print "FAIL: vector mode " m " neff " $NF " vs " ex[m]; exit 1 } n++ }
+               /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
+               END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
+               print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -596,6 +611,21 @@ jobs:
                print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
                END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
 
+      # 完全ベクトルのモード解析 : HE11 x2 / TE01 / TM01 / HE21 x2 の neff を厳密解と比較し
+      # (階段近似の誤差込みで ±5e-3)、モード 1 で励振した伝搬が形を保つこと (eta_1 > 0.999)
+      - name: Smoke test — full-vector mode analysis (HE11 / TE01 / TM01 / HE21)
+        run: |
+          mkdir -p /tmp/smoke-vmodes && cp "$GITHUB_WORKSPACE/data/sample/vector_modes.ofd" /tmp/smoke-vmodes/
+          cd /tmp/smoke-vmodes
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk 'BEGIN { split("1.316432 1.316432 1.152919 1.107857 1.098415 1.098415", ex, " ") }
+               /^mode [0-9]+ : neff/ { m = $2 + 0; e = $NF - ex[m]; if (e < 0) e = -e
+               if (e > 5e-3) { print "FAIL: vector mode " m " neff " $NF " vs " ex[m]; exit 1 } n++ }
+               /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
+               END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
+               print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -810,6 +840,17 @@ jobs:
                if (r > 0.05) { print "FAIL: Ey fraction " f " (spurious growth?)"; exit 1 }
                print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
                END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
+          # 完全ベクトルのモード解析 : 6 本の neff を厳密解と比較 (±5e-3)
+          mkdir -p ../smoke-vmodes && cd ../smoke-vmodes
+          cp ../data/sample/vector_modes.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out vector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk 'BEGIN { split("1.316432 1.316432 1.152919 1.107857 1.098415 1.098415", ex, " ") }
+               /^mode [0-9]+ : neff/ { m = $2 + 0; e = $NF - ex[m]; if (e < 0) e = -e
+               if (e > 5e-3) { print "FAIL: vector mode " m " neff " $NF " vs " ex[m]; exit 1 } n++ }
+               /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
+               END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
+               print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
           # テーパ/ツイスト (座標変換) : 合計回転角のログと断熱的な電力保存を判定する
           mkdir -p ../smoke-tt && cd ../smoke-tt
           cp ../data/sample/taper_twist.ofd .
