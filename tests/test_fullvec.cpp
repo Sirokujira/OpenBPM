@@ -197,7 +197,7 @@ int main(void)
     const double k0 = 2 * M_PI / lambda;
 
     // --- 1. スカラー帰着 (一様媒質) ---
-    for (int wa = 0; wa < 2; wa++) {
+    for (int wa = 0; wa < 3; wa++) {
         const int N = 48;
         const double dx = 0.25e-6, n0 = 1.444;
         wabpm_params Wf, Ws;
@@ -227,8 +227,12 @@ int main(void)
         }
         char det[128];
         std::snprintf(det, sizeof(det), "max|E_fv - E_scalar| = %.3g", md);
-        check_true(wa ? "uniform medium -> scalar (wide-angle)" : "uniform medium -> scalar (paraxial)",
-                   md == 0.0, det);
+        // 分離しない Pade は Ex と Ey を 1 本の反復法で同時に解くため丸めは一致しない。
+        // 許容は 1 ステップの相対残差 1e-10 × 20 ステップに対し余裕 5 倍
+        static const char *const nam[3] = {"uniform medium -> scalar (paraxial)",
+                                           "uniform medium -> scalar (wide-angle)",
+                                           "uniform medium -> scalar (unsplit wide-angle)"};
+        check_true(nam[wa], (wa == 2) ? (md < 1e-8) : (md == 0.0), det);
     }
 
     // --- 2-5. 高コントラストファイバの HE11 ---
@@ -370,15 +374,19 @@ int main(void)
         const double he = largest_root(f2, he1_eq);
         // 近軸の位相速度の理論値 : beta - k0 n0 = k0 (neff^2 - n0^2)/(2 n0)
         const double npar = f2.n2 + (nm * nm - f2.n2 * f2.n2) / (2 * f2.n2);
-        double nph[2] = {0, 0}, etam = 0;
-        for (int wa = 0; wa < 2; wa++) {
+        double nph[3] = {0, 0, 0}, eta[3] = {0, 0, 0}, pw[3] = {0, 0, 0};
+        int itmax = 0;
+        for (int wa = 0; wa < 3; wa++) {
             wabpm_params P = Q;
             P.n0 = f2.n2;        // 参照屈折率をクラッドに取る (X = (neff^2 - n0^2)/n0^2 ~ 0.029)
             P.wideangle = wa;
             P.dz = 0.25e-6;
             const int nz = 80;   // z = 20um
             std::vector<cplx> Px = Gx, Py = Gy;
-            for (int iz = 0; iz < nz; iz++) wabpm_fv_step(&P, &Px[0], &Py[0], &m2[0]);
+            for (int iz = 0; iz < nz; iz++) {
+                const int r = wabpm_fv_step(&P, &Px[0], &Py[0], &m2[0]);
+                if (wa == 2) itmax = std::max(itmax, (r < 0) ? 1000 : r);
+            }
             cplx ov = 0;
             double p0 = 0, p1 = 0;
             for (size_t i = 0; i < Px.size(); i++) {
@@ -392,15 +400,25 @@ int main(void)
             double ph = std::arg(ov);
             ph += 2 * M_PI * std::round((expect - ph) / (2 * M_PI));
             nph[wa] = P.n0 - ph / (k0 * nz * P.dz);
-            if (wa) etam = std::norm(ov) / (p0 * p1);
+            eta[wa] = std::norm(ov) / (p0 * p1);
+            pw[wa] = p1 / p0;
         }
         char det[256];
         std::snprintf(det, sizeof(det),
                       "mode %.7f (HE11 %.7f): wide-angle %.7f (diff %+.1e, tol 1e-4), paraxial %.7f (diff %+.1e, theory %+.1e), overlap %.6f",
-                      nm, he, nph[1], nph[1] - nm, nph[0], nph[0] - nm, npar - nm, etam);
+                      nm, he, nph[1], nph[1] - nm, nph[0], nph[0] - nm, npar - nm, eta[1]);
         check_true("wide-angle propagation (moderate contrast)",
-                   okm && (std::fabs(nph[1] - nm) < 1e-4) && (etam > 0.98)
+                   okm && (std::fabs(nph[1] - nm) < 1e-4) && (eta[1] > 0.98)
                    && (std::fabs(nph[0] - npar) < 5e-6), det);
+        std::snprintf(det, sizeof(det),
+                      "neff %.7f vs mode %.7f (diff %+.1e), 1 - overlap %.1e, P/P0 - 1 = %+.1e, iters <= %d",
+                      nph[2], nm, nph[2] - nm, 1 - eta[2], pw[2] - 1, itmax);
+        // 分離誤差が無ければモードは形を保ち、位相は Pade(1,1) の理論誤差 -2.3e-7 だけ
+        // ずれる。基準 nm 自体が虚軸伝搬の ADI 分離誤差を持つので許容は 2e-6
+        // (分離した広角の誤差 5.3e-5 の 1/25)
+        check_true("unsplit wide-angle propagation",
+                   (std::fabs(nph[2] - nm) < 2e-6) && (1 - eta[2] < 1e-6)
+                   && (std::fabs(pw[2] - 1) < 1e-5) && (itmax < 100), det);
     }
 
     std::printf("\n%s : %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);

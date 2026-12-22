@@ -278,6 +278,17 @@ jobs:
               print(f"tilt {name} OK: slope {s:.5f} vs {label}(20deg) {ref:.5f} ({err*100:+.2f}%)")
           EOF
 
+      # 斜め 45 度方位のチルト : ADI 分離の誤差が出る条件で、分離しない広角
+      # (wideangle = 2) が厳密値 tan(20deg)/sqrt(2) に合うこと
+      - name: Smoke test — diagonally tilted beam (unsplit wide-angle)
+        run: |
+          mkdir -p /tmp/smoke-diag && cp "$GITHUB_WORKSPACE/data/sample/tilt_diagonal.ofd" /tmp/smoke-diag/
+          cd /tmp/smoke-diag
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out tilt_diagonal.ofd
+          grep -q "normal end" obpm.log
+          if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
+          python3 "$GITHUB_WORKSPACE/tools/check_diagonal_tilt.py" time_series_data.h5
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -548,6 +559,17 @@ jobs:
               print(f"tilt {name} OK: slope {s:.5f} vs {label}(20deg) {ref:.5f} ({err*100:+.2f}%)")
           EOF
 
+      # 斜め 45 度方位のチルト : ADI 分離の誤差が出る条件で、分離しない広角
+      # (wideangle = 2) が厳密値 tan(20deg)/sqrt(2) に合うこと
+      - name: Smoke test — diagonally tilted beam (unsplit wide-angle)
+        run: |
+          mkdir -p /tmp/smoke-diag && cp "$GITHUB_WORKSPACE/data/sample/tilt_diagonal.ofd" /tmp/smoke-diag/
+          cd /tmp/smoke-diag
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out tilt_diagonal.ofd
+          grep -q "normal end" obpm.log
+          if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
+          python3 "$GITHUB_WORKSPACE/tools/check_diagonal_tilt.py" time_series_data.h5
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -735,6 +757,24 @@ jobs:
                if (p > 0.1) { print "FAIL: output power " p " > 0.1 (PML not absorbing?)"; exit 1 }
                print "PML OK: output power = " p; ok = 1 }
                END { if (!ok) { print "FAIL: output power line not found"; exit 1 } }' obpm.log
+          # 斜め方向のチルト : 分離しない広角 (wideangle = 2)
+          mkdir -p ../smoke-diag && cd ../smoke-diag
+          cp ../data/sample/tilt_diagonal.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out tilt_diagonal.ofd
+          grep -q "normal end" obpm.log
+          if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
+          python ../tools/check_diagonal_tilt.py time_series_data.h5
+          # 完全ベクトル : HE11 の neff (±4e-3) と交差偏波 Ey の電力比 (厳密場 1.0549e-2, ±5%)
+          mkdir -p ../smoke-fv && cd ../smoke-fv
+          cp ../data/sample/fullvec_nanowire.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out fullvec_nanowire.ofd
+          grep -q "normal end" obpm.log
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.176447; if (e < 0) e = -e
+               if (e > 4e-3) { print "FAIL: full-vector neff " v; exit 1 } a = 1 }
+               /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
+               END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
+               print "full-vector OK: neff = " v ", Ey fraction = " f }' obpm.log
           # テーパ/ツイスト (座標変換) : 合計回転角のログと断熱的な電力保存を判定する
           mkdir -p ../smoke-tt && cd ../smoke-tt
           cp ../data/sample/taper_twist.ofd .

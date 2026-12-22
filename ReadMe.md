@@ -203,6 +203,7 @@ BPM を適用したサンプル (波長 1.55um):
 | `data/fiber_gi_mmf.ofd` | GI 型マルチモードファイバ (放物分布の 8 層近似)。自己集束のピッチが理論値と一致 (実測 1150um / 理論 1145um) |
 | `data/fiber_taper.ofd` | テーパファイバ (コア半径 4.1 -> 2.0um を階段近似)。断熱モード変換 (P/P0=0.998, 急峻接続との対比) |
 | `data/tilt_wideangle.ofd` | 広角 BPM (Pade(1,1))。20 度チルトビームの横変位が厳密値 z*tan(20)=21.8um へ収束 (近軸は z*sin(20)=20.5um で頭打ち) |
+| `data/sample/tilt_diagonal.ofd` | 分離しない広角 BPM (`wideangle = 2`)。方位 45 度へ 20 度傾けたビームの重心の傾きが厳密値 tan(20)/√2 = 0.25737 に合う (−0.7%。`wideangle = 1` は −3.6%、近軸は −6.6%) |
 | `data/sample/fullvec_nanowire.ofd` | 完全ベクトル BPM (`polarization = full`)。空気中のシリカ細線 (n=1.45, a=0.5um) を HE11 型モードで励振。neff 1.179163 / ベクトル厳密解 1.176447 (スカラー LP01 は 1.225891)、交差偏波 Ey の電力比 1.064e-2 / 厳密場 1.055e-2 |
 | `data/slab_polarization.ofd` | 半ベクトル BPM。高コントラストスラブ (n=2.0/1.0) の界面電界ジャンプ TE 0.875/解析0.876, TM 3.14/解析3.23 |
 | `data/waveguide.ofd` | ステップインデックス導波路 (コア 4um 角 n=1.450 / クラッド n=1.444)。コアへのビーム閉じ込め |
@@ -300,7 +301,7 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 | `refindex` | `refindex = <n0>` | BPM の参照屈折率。省略時は領域中心の材料から自動取得 |
 | `bend` | `bend = <RoC[m]> [<dir[deg]> [<rho_e>]]` | 曲げ半径 (等価屈折率法 n_eq = n*exp(x/RoC))。dir は曲げ方向 (0 = +x)、rho_e は弾性光学係数。省略時は直線 |
 | `polarization` | `polarization = <scalar\|x\|y>` / `polarization = full [<角度[deg]>]` | 半ベクトル BPM の偏波方向。x/y 指定時は偏波方向の界面で D 法線成分連続 (Stern 差分) を反映。省略時はスカラー。`full` は**完全ベクトル BPM** (Ex/Ey を交差項 Pxy/Pyx で結合。入射は偏波角で Ex = cos, Ey = sin に分配、既定 0 = x)。`launch = mode 0` 単独と併用すると完全ベクトルの基本モード (HE11 型) で励振する (高次モード・重ね合わせはスカラーのモードを偏波角で分配)。`symmetry` とは併用不可 (入力エラー)。空気クラッド級の高コントラスト 2D 構造ではガウシアン励振・広角で偽の成長モードが出るため、モード励振 + 近軸で使う。**CPU 版のみ** (CUDA 版は warning を出してスカラーで計算) |
-| `wideangle` | `wideangle = <0\|1>` | 広角 BPM (Pade(1,1))。屈折率項を演算子内部に含めた一般化 ADI で伝搬。省略時は近軸 |
+| `wideangle` | `wideangle = <0\|1\|2>` | 広角 BPM (Pade(1,1))。`1` は屈折率項を演算子内部に含めた一般化 ADI で伝搬 (高速だが、x/y を分離して解くため、x, y **両方向**に傾く波や導波モードの位相に dz に依らない誤差が残る)。`2` は**分離せずに反復法 (BiCGSTAB) で解く**ので、この誤差が無く、無損失スカラーの電力も厳密に保存する。計算時間は `1` の 10 倍程度、高コントラストではさらに増える。**`2` は CPU 版のみ** (CUDA 版は warning を出して `1` として計算)。省略時は近軸 |
 | `beamtilt` | `beamtilt = <tx[deg]> [<ty[deg]>]` | 入射ビームの傾き (横方向波数の位相ランプ)。`launch = mode` / `modes = ... excite` と併用した場合はモード界にも同じ位相ランプが適用される |
 | `frames` | `frames = <interval> [complex]` | `|E(x,y)|^2` スナップショットの記録間隔 (z ステップ単位)。`/field/frames` (nframes x Ny x Nx) へ出力。`complex` 指定時は複素電界も `/field/frames_r`, `/field/frames_i` へ出力 (位相表示用、容量 3 倍)。省略時 (0) は記録なし |
 | `taper` | `taper = <ratio>` | 出口での横方向スケール比 (入口 = 1)。屈折率分布を z に沿って相似縮小/拡大する (座標変換)。省略時 1 |

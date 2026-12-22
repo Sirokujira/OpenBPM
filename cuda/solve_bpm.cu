@@ -428,6 +428,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	        // CUDA 版は Ex/Ey の結合を行わず、入射界全体をスカラー (広角指定時は
 	        // 広角スカラー) として伝搬する (偏波角による分配もしない)
 	        {BPM.pol == 3,             "polarization = full (CUDA 版は未対応 : スカラーとして計算します。CPU 版 obpm を使用してください)"},
+	        // 分離しない Pade(1,1) は CPU 版のみ。CUDA 版は従来の ADI 分離で計算する
+	        {BPM.wideangle == 2,       "wideangle = 2 (CUDA 版は未対応 : wideangle = 1 (ADI 分離) として計算します。CPU 版 obpm を使用してください)"},
 	    };
 	    for (size_t n = 0; n < sizeof(ignored) / sizeof(ignored[0]); n++) {
 	        if (ignored[n].cond) {
@@ -1123,7 +1125,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		W.dz = P->dz;
 		W.k0 = k0;
 		W.n0 = P->n_0;
-		W.wideangle = BPM.wideangle;
+		W.wideangle = (BPM.wideangle ? 1 : 0);   // 2 (分離なし) は未対応 -> 1 として計算
 		W.pol = BPM.pol;
 		W.symx = BPM.symx;
 		W.symy = BPM.symy;

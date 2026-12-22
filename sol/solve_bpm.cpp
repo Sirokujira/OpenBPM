@@ -728,6 +728,9 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         fprintf(stdout, "%s\n", str);
     }
     wlLambda[iwl] = lambda;
+    // 完全ベクトルのモードが求まらない波長では励振をスカラー経路へ戻すため、
+    // 前の波長の状態 (E1y が設定済みという印) を持ち越さない
+    fvLaunched = 0;
 
     // --- PML 係数の構築 (この波長の k0 を使う) ---
     if (usePml) {
@@ -1243,7 +1246,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         // n2 スライスへ反映する (近軸パスと同じ変換、実部のみ)。
         // ============================================================
         sprintf(str, "mode : %s, polarization = %s",
-                (BPM.wideangle ? "wide-angle Pade(1,1)" : "paraxial"),
+                (BPM.wideangle == 2 ? "wide-angle Pade(1,1), unsplit"
+                 : (BPM.wideangle ? "wide-angle Pade(1,1)" : "paraxial")),
                 (BPM.pol == 1 ? "x (semivectorial)" : (BPM.pol == 2 ? "y (semivectorial)"
                  : (BPM.pol == 3 ? "full-vector (Ex, Ey coupled)" : "scalar"))));
         if (io) fprintf(fp, "%s\n", str);
@@ -1296,6 +1300,9 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         }
         long fvNonConv = 0;      // 交差項の不動点反復が収束しなかったステップ数
         int  fvMaxIter = 0;      // 不動点反復の最大回数
+        const int unsplit = (BPM.wideangle == 2);   // 分離しない Pade (反復法)
+        long waNonConv = 0;      // その反復法が収束しなかったステップ数
+        int  waMaxIter = 0;      // その反復法の最大反復回数
         // 強度 |E|^2 (完全ベクトルでは |Ex|^2 + |Ey|^2)
         auto inten = [&](long i) {
             return std::norm(Ed[i]) + ((Ey != NULL) ? std::norm(Ey[i]) : 0.0);
@@ -1366,16 +1373,19 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             }
 
             // 1 ステップ伝搬 + 端部吸収体
+            const int r = fullvec ? wabpm_fv_step(&W, Ed, Ey, n2) : wabpm_step(&W, Ed, n2);
+            if (unsplit) {
+                if (r < 0) waNonConv++;
+                waMaxIter = MAX(waMaxIter, (r < 0) ? -r : r);
+            }
             if (fullvec) {
-                const int r = wabpm_fv_step(&W, Ed, Ey, n2);
-                if (r < 0) fvNonConv++;
-                fvMaxIter = MAX(fvMaxIter, (r < 0) ? -r : r);
+                if (!unsplit) {
+                    if (r < 0) fvNonConv++;
+                    fvMaxIter = MAX(fvMaxIter, (r < 0) ? -r : r);
+                }
                 for (long i = 0; i < (long)Nx * Ny; i++) {
                     Ey[i] *= P->multiplier[i];
                 }
-            }
-            else {
-                wabpm_step(&W, Ed, n2);
             }
             for (long i = 0; i < (long)Nx * Ny; i++) {
                 Ed[i] *= P->multiplier[i];
@@ -1446,6 +1456,17 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             power += inten(i);
         }
         P->precisePower = power;
+        if (unsplit) {
+            sprintf(str, "wide-angle (unsplit) : iterations per step <= %d", waMaxIter);
+            if (io) fprintf(fp, "%s\n", str);
+            fprintf(stdout, "%s\n", str);
+            if (waNonConv > 0) {
+                sprintf(str, "*** warning : unsplit wide-angle iteration did not converge in %ld step(s)."
+                             " Reduce dz or the index contrast, or use wideangle = 1.", waNonConv);
+                if (io) fprintf(fp, "%s\n", str);
+                fprintf(stdout, "%s\n", str);
+            }
+        }
         if (fullvec) {
             double py = 0;
             for (long i = 0; i < (long)Nx * Ny; i++) {
@@ -1453,9 +1474,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 EfinalY[i] = e;
                 py += std::norm(Ey[i]);
             }
+            // 分離しない広角では交差項も同じ反復法に含まれる (反復回数はそちらの値)
             sprintf(str, "full-vector : Ey power fraction at z_end = %.6e"
                          " (cross-coupling iterations <= %d)", (power > 0) ? (py / power) : 0.0,
-                    fvMaxIter);
+                    unsplit ? waMaxIter : fvMaxIter);
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
             if (fvNonConv > 0) {

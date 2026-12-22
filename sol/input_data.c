@@ -538,7 +538,13 @@ int input_data(FILE *fp)
 			}
 		}
 		else if (!strcmp(strkey, "wideangle")) {
-			// wideangle = <0|1> : 広角 BPM (Pade(1,1))
+			// wideangle = <0|1|2> : 広角 BPM (Pade(1,1))
+			//   1 = ADI 分離 (高速。斜め方向の伝搬に分離誤差が残る)
+			//   2 = 分離せずに解く (反復法。x, y 両方向に傾く波も正確)
+			if (strcmp(token[2], "0") && strcmp(token[2], "1") && strcmp(token[2], "2")) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
 			BPM.wideangle = atoi(token[2]);
 		}
 		else if (!strcmp(strkey, "beamtilt")) {

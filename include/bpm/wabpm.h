@@ -19,7 +19,7 @@ struct wabpm_params {
 	double dx, dy, dz;   // 格子幅 [m]
 	double k0;           // 真空波数 [1/m]
 	double n0;           // 参照屈折率
-	int    wideangle;    // 0 = 近軸, 1 = Pade(1,1)
+	int    wideangle;    // 0 = 近軸, 1 = Pade(1,1) の ADI 分離, 2 = Pade(1,1) を分離せずに解く
 	int    pol;          // 0 = スカラー, 1 = x 偏波 (半ベクトル), 2 = y 偏波,
 	                     // 3 = 完全ベクトル (WABPM_POL_FULL, wabpm_fv_* で使用)
 	// 対称境界 : インデックス 0 の手前 (半セル外) に鏡像面を置く
@@ -40,7 +40,8 @@ struct wabpm_params {
 
 // 1 ステップ伝搬 (E, n2 は Nx*Ny, 行優先 [iy*Nx+ix])
 // n2 は複素比誘電率 (= 複素屈折率の2乗, 損失は負の虚部)
-void wabpm_step(const wabpm_params *W, std::complex<double> *E, const std::complex<double> *n2);
+// 戻り値 : wideangle = 2 では反復回数 (収束しなかった場合は負)。それ以外は常に 1
+int wabpm_step(const wabpm_params *W, std::complex<double> *E, const std::complex<double> *n2);
 
 // 虚軸伝搬 1 ステップ (モード解析用)
 // (1 - a P) E' = (1 + a P) E, a = dz/(4 k0 n0) を解く。P の固有値が

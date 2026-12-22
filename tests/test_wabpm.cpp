@@ -10,6 +10,8 @@ test_wabpm.cpp
   3. 一様吸収媒質での強度減衰              : P(z)/P(0) = exp(-2 k0 n'' z)
   4. 広角 (Pade(1,1)) パスでの回折         : 近軸領域では w(z) に一致
   5. 半ベクトル差分の一様媒質での整合       : pol=x/y はスカラーと一致 (Stern が標準ラプラシアンに帰着)
+  6. 斜め (x, y 両方) に傾いたビームの重心移動 : ADI 分離の誤差と、分離しない広角
+  7. 分離しない広角の電力保存 (高コントラスト・スカラー) と吸収
 
 失敗が 1 件でもあれば終了コード 1 を返す (CTest 連携用)。
 */
@@ -276,6 +278,106 @@ static void test_semivectorial_uniform()
                "max|Ey-Es| = " + std::to_string(maxdiff_y));
 }
 
+// 斜め 45 度方位に傾いたビームの重心の傾き d<x>/dz (一様媒質)。
+// 伝搬定数 β(kx, ky) に対し d<x>/dz = -∂β/∂kx なので、s = sinθ, kx = ky = k s/√2 で
+//   厳密                       : tanθ/√2
+//   Pade(1,1)                  : (s/√2)/(1 - s²/4)²
+//   Pade(1,1) の x/y 分離 (ADI) : (s/√2)/(1 - s²/8)²   (交差項が抜ける)
+// 実際には差分の離散分散 (固有値 -(2/dx)² sin²(kx dx/2)) と dz の離散化が加わるので、
+// それらを含む 1 ステップの位相を解析的に書いて理論値とする。
+// ビームは角度広がり (~λ/(πw0)) を持つので、理論値は初期スペクトルで平均する。
+static void test_diagonal_tilt()
+{
+    const int N = 160;
+    const double lambda = 1.0e-6, k0 = 2.0 * M_PI / lambda, n0 = 1.0;
+    const double dx = 0.2e-6, dz = 0.25e-6, w0 = 4e-6;
+    const double th = 20.0 * M_PI / 180.0, kt = k0 * n0 * std::sin(th) / std::sqrt(2.0);
+    const int nstep = 40;
+    const double c = 1.0 / (4 * k0 * k0 * n0 * n0), h = k0 * n0 * dz;
+
+    // 1 ステップの位相 φ(p) = 2 atan2(c h p, 1 + c p), p = 差分ラプラシアンの固有値
+    // から重心の傾き -(1/dz) dφ/dkx を数値微分で求め、|E(kx,ky)|² で平均する
+    auto lap = [&](double k) { const double s = 2 / dx * std::sin(0.5 * k * dx); return -s * s; };
+    auto phase = [&](double kx, double ky, int wa) {
+        auto f = [&](double p) { return 2 * std::atan2(c * h * p, 1 + c * p); };
+        return (wa == 2) ? f(lap(kx) + lap(ky)) : (f(lap(kx)) + f(lap(ky)));
+    };
+    auto theory = [&](int wa) {
+        double sw = 0, sv = 0;
+        for (int i = -20; i <= 20; i++) {
+            for (int j = -20; j <= 20; j++) {
+                const double qx = i * 0.2 / w0, qy = j * 0.2 / w0;
+                const double w = std::exp(-0.5 * (qx * qx + qy * qy) * w0 * w0);
+                const double e = 1e-4 * k0;
+                sv += w * (phase(kt + qx - e, kt + qy, wa) - phase(kt + qx + e, kt + qy, wa)) / (2 * e * dz);
+                sw += w;
+            }
+        }
+        return sv / sw;
+    };
+
+    for (int wa = 1; wa <= 2; wa++) {
+        wabpm_params W = make_params(N, N, dx, dx, dz, k0, n0, wa, 0);
+        std::vector<cplx> E = gaussian(N, N, dx, dx, w0);
+        for (int iy = 0; iy < N; iy++) {
+            for (int ix = 0; ix < N; ix++) {
+                E[ix + iy * N] *= std::polar(1.0, -kt * (coord(ix, N, dx) + coord(iy, N, dx)));
+            }
+        }
+        const std::vector<cplx> n2 = uniform_n2(N, N, n0, 0.0);
+        const double p0 = total_power(E);
+        bool conv = true;
+        for (int s = 0; s < nstep; s++) conv = (wabpm_step(&W, E.data(), n2.data()) > 0) && conv;
+        double sx = 0, sy = 0;
+        for (int iy = 0; iy < N; iy++) {
+            for (int ix = 0; ix < N; ix++) {
+                sx += coord(ix, N, dx) * std::norm(E[ix + iy * N]);
+                sy += coord(iy, N, dx) * std::norm(E[ix + iy * N]);
+            }
+        }
+        const double p = total_power(E), z = nstep * dz;
+        const std::string tag = (wa == 2) ? "diagonal tilt (unsplit)" : "diagonal tilt (ADI split)";
+        // 理論値が離散分散込みなので一致は 1e-5 で要求できる (分離の有無の差は 2.9%)
+        check_close(tag + " d<x>/dz", sx / p / z, theory(wa), 1e-5);
+        check_close(tag + " d<y>/dz", sy / p / z, theory(wa), 1e-5);
+        if (wa == 2) {
+            check_true(tag + " converged", conv, "");
+            check_close(tag + " power", p / p0, 1.0, 1e-7);
+        }
+    }
+}
+
+// 分離しない広角 : 実対称の演算子では Cayley 型 (d- = conj(d+)) でユニタリ。
+// 高コントラスト (1.45 / 空気) でも電力は保存する (ADI 分離では Px, Py が非可換で崩れる)。
+// 一様吸収媒質では P/P0 = exp(-2 k0 n'' z)
+static void test_unsplit_power()
+{
+    const int N = 64;
+    const double k0 = 2.0 * M_PI / 1.55e-6, dx = 0.0625e-6;
+    wabpm_params W = make_params(N, N, dx, dx, 0.25e-6, k0, 1.2, 2, 0);
+    std::vector<cplx> n2((size_t)N * N), E = gaussian(N, N, dx, dx, 0.5e-6);
+    for (int iy = 0; iy < N; iy++) {
+        for (int ix = 0; ix < N; ix++) {
+            const double x = coord(ix, N, dx), y = coord(iy, N, dx);
+            n2[ix + iy * N] = (x * x + y * y < 0.25e-12) ? 1.45 * 1.45 : 1.0;
+        }
+    }
+    const double p0 = total_power(E);
+    bool conv = true;
+    for (int s = 0; s < 40; s++) conv = (wabpm_step(&W, E.data(), n2.data()) > 0) && conv;
+    check_true("unsplit high contrast converged", conv, "");
+    // 1 ステップの相対残差 1e-10 × 40 ステップに、行列の条件数の分の余裕を見て 1e-6
+    check_close("unsplit high contrast power", total_power(E) / p0, 1.0, 1e-6);
+
+    const double kappa = 2.0e-4, n0 = 1.45;
+    wabpm_params A = make_params(N, N, 2.5e-6, 2.5e-6, 1.0e-6, k0, n0, 2, 0);
+    const std::vector<cplx> na = uniform_n2(N, N, n0, kappa);
+    E = gaussian(N, N, 2.5e-6, 2.5e-6, 12e-6);
+    const double a0 = total_power(E);
+    for (int s = 0; s < 100; s++) wabpm_step(&A, E.data(), na.data());
+    check_close("unsplit absorption", total_power(E) / a0, std::exp(-2 * k0 * kappa * 100e-6), 1e-3);
+}
+
 int main()
 {
     std::printf("=== wabpm_step unit tests ===\n");
@@ -285,6 +387,8 @@ int main()
     test_absorption();
     test_bend_deflection();
     test_semivectorial_uniform();
+    test_diagonal_tilt();
+    test_unsplit_power();
 
     std::printf("\n%d failure(s).\n", g_failures);
     return g_failures == 0 ? 0 : 1;

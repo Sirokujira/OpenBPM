@@ -1,0 +1,41 @@
+# OpenBPM sample : 斜め方向 (x, y 両方) に傾いたビーム — 分離しない広角 BPM (wideangle = 2)
+#
+# 均一媒質 n = 1.444 で、光軸から 20 度・方位 45 度に傾けたガウシアンの自由伝搬。
+# 横方向波数は kx = ky = k0*n*sin(20)/sqrt(2) なので beamtilt は
+# asin(sin(20)/sqrt(2)) = 13.9954 度を x, y の両方に与える。
+#
+# 期待される物理 (重心の傾き d<x>/dz = d<y>/dz):
+#   厳密               : tan(20)/sqrt(2)                    = 0.25737
+#   近軸               : sin(20)/sqrt(2)                    = 0.24184 (-6.0%)
+#   広角 wideangle = 1 : 0.24184/(1 - sin(20)^2/8)^2        = 0.24908 (-3.2%)
+#   広角 wideangle = 2 : 0.24184/(1 - sin(20)^2/4)^2        = 0.25664 (-0.3%)
+# wideangle = 1 は x と y を別々に解く (ADI 分離) ため、平方根の展開の交差項
+# -kx^2 ky^2/4 が抜ける。この誤差は dz や格子を細かくしても消えない。
+# x だけに傾いた data/tilt_wideangle.ofd では現れない。
+OpenBPM 2 2
+title = diagonally tilted beam, unsplit wide-angle BPM
+
+xmesh = -10e-6 160 10e-6
+ymesh = -10e-6 160 10e-6
+zmesh = 0 48 12e-6
+
+material = 1 2.085136 0 1 0
+geometry = 2 1 -10e-6 10e-6 -10e-6 10e-6 0 12e-6
+
+feed = Z -1.5e-6 -1.5e-6 0 1 0 0
+
+# beam = <w0[m]> <x0[m]> <y0[m]>
+beam = 4e-6 -1.5e-6 -1.5e-6
+
+# beamtilt = <theta_x[deg]> <theta_y[deg]>
+beamtilt = 13.9954 13.9954
+
+# wideangle = <0|1|2> : 2 = Pade(1,1) を ADI 分離せずに解く
+wideangle = 2
+
+refindex = 1.444
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+end
