@@ -382,7 +382,7 @@ if (WITH_CUDA)
             #add_executable(obpm_cuda ${CUDA_SOURCES} src/cuda_Main.cu)
             #add_executable(obpm_cuda ${CUDA_SOURCES} ${OBJECT_FILES} src/cuda_Main.cu)
             # bpm/wabpm.cpp / bpm/modes.cpp はホスト側モード解析 (modes キーワード) 用
-            add_executable(obpm_cuda ${SOURCES2} ${CUDA_SOURCES} bpm/FDBPMpropagator.cu bpm/wabpm.cu bpm/wabpm.cpp bpm/modes.cpp src/cuda_Main.cu)
+            add_executable(obpm_cuda ${SOURCES2} ${CUDA_SOURCES} bpm/FDBPMpropagator.cu bpm/wabpm.cu bpm/wabpm.cpp bpm/modes.cpp bpm/vmodes.cpp src/cuda_Main.cu)
             if(MSVC)
                 # MSVC の既定スタック 1MB では FDTD ループが不足する (CPU 版と同じ 16MB)
                 target_link_options(obpm_cuda PRIVATE /STACK:16777216)
@@ -393,6 +393,8 @@ if (WITH_CUDA)
 
             # Link CUDA libraries
             target_link_libraries(obpm_cuda PRIVATE ${CUDA_LIBRARIES})
+            # bpm/vmodes.cpp (完全ベクトルのモード解析, ホスト側) が Eigen を使う
+            target_link_libraries(obpm_cuda PRIVATE Eigen3::Eigen)
 
             # オプションとして C++ 実行ファイルも追加（CUDA 無効時のデフォルト動作用）
             #set(DEFAULT_TARGET obpm_cuda)

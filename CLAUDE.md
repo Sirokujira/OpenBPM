@@ -68,6 +68,7 @@ python3 tools/plot_ixz.py time_series_data.h5
 | `mpi/`, `cuda_mpi/` | MPI 版 (FDTD のみ、BPM 未対応) |
 | `tests/` | ctest 11 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引) |
 | `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`) |
+| `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、Linux + gcc) |
 | `data/` | OpenFDTD 形式 (.ofd) のサンプル入力。理論値との比較ポイントをコメントに記載 |
 | `docs/implementation-checklist.md` | 実装漏れ監査と対応状況の台帳 |
 
@@ -170,7 +171,8 @@ python3 tools/plot_ixz.py time_series_data.h5
 
 - 実装漏れ対応は `docs/implementation-checklist.md` を起点にし、対応後は
   同ファイルの状態 (✅/現状/検証内容) を更新する。
-- GPU 実機は CI の開発環境にないため、CUDA 変更は「CUDA 12.0 でのコンパイル検証」まで。
+- GPU 実機は CI の開発環境にないため、CUDA 変更は「CUDA 12.0 でのコンパイル検証」と
+  `python3 tools/cuda_emu/run.py` (CPU 上の模擬実行と CPU 版との数値比較) まで。
   その旨をコミット/チェックリストに明記する (2026-08-21 に Windows + CUDA 13.1 +
   RTX 3060 で `obpm_cuda` の実行を確認した実績はあるが、CI では通らない)。
 - コミットメッセージは日本語で「何を・なぜ」を要約し、検証結果 (テスト通過・

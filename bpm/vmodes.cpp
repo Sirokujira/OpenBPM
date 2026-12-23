@@ -213,9 +213,12 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 		s = e;
 	}
 	for (int j = 0; j < nconv; j++) {
-		Eigen::Index im;
-		X.col(j).cwiseAbs().maxCoeff(&im);
-		X.col(j) *= ((X(im, j) < 0) ? -1.0 : 1.0) / X.col(j).norm();   // 最大振幅の点を正に
+		// 符号は最大振幅の点を正にして決める。対称なモードでは同じ振幅の点が複数あり、
+		// 丸め (スレッド数) で選ばれる点が変わるので、ほぼ最大の点のうち先頭を使う
+		const double amax = X.col(j).cwiseAbs().maxCoeff();
+		long im = 0;
+		while (std::fabs(X(im, j)) < 0.9999 * amax) im++;
+		X.col(j) *= ((X(im, j) < 0) ? -1.0 : 1.0) / X.col(j).norm();
 		for (long i = 0; i < 2 * N; i++) modes[(size_t)j * 2 * N + i] = X(i, j);
 		neff[j] = std::sqrt(mu(j) / k02 + n2max);
 	}

@@ -11,6 +11,9 @@ paths:
 - **CI の開発環境に GPU 実機はない**。CUDA 変更の検証は
   `cmake -S . -B build-cuda -DWITH_CUDA=ON` でのコンパイル (CUDA 12.0) まで。
   実行検証が未実施であることをコミットメッセージとチェックリストに明記する。
+  BPM の CUDA 変更では加えて `python3 tools/cuda_emu/run.py` を実行する。.cu を CPU 上で模擬実行して
+  CPU 版と数値を比較する (式・添字・転送の向き・ホストからのデバイスメモリ参照・未初期化の読み出しを
+  検出できる。スレッド間の競合・実機の丸め・性能は分からない)。機能を足したら `CASES` にも足す。
   (2026-08-21 に Windows + CUDA 13.1 + RTX 3060 で `obpm_cuda` の実行を確認。
   nvcc 13 は sm_60/70 を受けないので CMake は nvcc の版で既定 arch を切り替える。
   HDM (既定) では device メモリを host から読めない — OpenFDTD で HDF5
@@ -18,9 +21,8 @@ paths:
 - **CPU/CUDA パリティ**: CPU 版 (`sol/solve_bpm.cpp`) に機能を追加したら、
   CUDA 版 (`cuda/solve_bpm.cu`) にも同じ変更を反映する。すぐに実装できない場合は
   未対応の**実行時警告**を必ず入れる (サイレント無視は禁止)。
-  現状の既知の未対応: `polarization = full` (完全ベクトル。警告を出してスカラーで計算)、
-  `wideangle = 2` (分離しない広角。警告を出して `wideangle = 1` として計算)、
-  `evdamp` と `wideangle` の併用 (警告を出して減衰なしで計算。近軸の `evdamp` は実装済み・実機未検証)。
+  現状、BPM のキーワードに既知の未対応は無い (`polarization = full` / `wideangle = 2` / `evdamp` は
+  実装済み・実機未検証の note を表示)。
   `wlsweep` は実装済み・実機未検証の note を表示。
 - **逆に「未対応」の警告を残したままにしない**: 実装したのに「無視される」と
   警告し続けると、正しい結果まで捨てられてしまう (過去に `tpa` / `powersweep` で

@@ -367,6 +367,11 @@ jobs:
                print "symmetry OK: output power = " p; ok = 1 }
                END { if (!ok) { print "FAIL: output power line not found"; exit 1 } }' obpm.log
 
+      # CUDA 版 (.cu) を CPU 上で模擬実行し、CPU 版と数値を比較する。ランナーに GPU が無いため、
+      # build-cuda のコンパイル確認だけでは式や配線の誤りが分からない (Linux のみ)
+      - name: CUDA solver on CPU emulation (compare with obpm)
+        run: python3 tools/cuda_emu/run.py --work /tmp/cuda_emu
+
       - name: Upload binaries (artifact)
         uses: actions/upload-artifact@v4
         with:
