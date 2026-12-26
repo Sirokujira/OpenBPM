@@ -1,10 +1,12 @@
 /*
 vmodes.cpp
 
-完全ベクトルの導波モード解析 (ブロック Davidson 法, CPU, 倍精度)
+完全ベクトル / 半ベクトルの導波モード解析 (ブロック Davidson 法, CPU, 倍精度)
 
   P [Ex; Ey] = k0^2 (neff^2 - n0^2) [Ex; Ey]
   P は bpm/wabpm.cpp の完全ベクトル演算子 (wabpm_fv_apply_P)
+  半ベクトル (Stern 差分) では 1 成分の wabpm_apply_P を同じ方法で解く。Stern 差分の演算子も
+  自己共役でないので、下の理由がそのまま当てはまる
 
 虚軸伝搬 (wabpm_fv_find_mode) ではなく部分空間法を使う理由:
   - P は自己共役でなくモードが互いに直交しないため、Gram-Schmidt による
@@ -52,12 +54,15 @@ static void expand(Mat &V, const Mat &T)
 	}
 }
 
-int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
-                        int maxIter, double tol, cplx *modes, double *neff)
+// nc : 成分数 (2 = 完全ベクトル [Ex, Ey], 1 = 半ベクトル / スカラー。演算子は W->pol)
+static int find_modes(const wabpm_params *W, const cplx *n2, int nc, int nModes,
+                      int maxIter, double tol, cplx *modes, double *neff)
 {
 	const long Nx = W->Nx;
 	const long Ny = W->Ny;
 	const long N = Nx * Ny;
+	const long M = nc * N;
+	const int fv = (nc == 2);
 	if (nModes <= 0) return 0;
 
 	std::vector<cplx> n2r((size_t)N);
@@ -74,7 +79,7 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 	// スペクトルの下端 (導波域の幅) と上端 (格子の最大波数) の幾何平均の逆数の 3 倍
 	// (石英細線・シリコン細線・通常のファイバで 1〜8 倍を比べ、反復が最も少ない付近)
 	wabpm_params Q = *W;
-	Q.pol = WABPM_POL_FULL;
+	Q.pol = fv ? WABPM_POL_FULL : W->pol;
 	Q.wideangle = 0;
 	Q.damp = 0;
 	Q.gxm = Q.gxp = Q.gym = Q.gyp = NULL;
@@ -84,40 +89,41 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 	Q.dz = 4 * Q.k0 * Q.n0 * 3 / std::sqrt(k02 * (n2max - thr) * lmax);
 	// 前処理は対角ブロック (Ex : x 方向 Stern, Ey : y 方向 Stern) だけで足りる
 	wabpm_params Qx = Q, Qy = Q;
-	Qx.pol = 1;
+	if (fv) Qx.pol = 1;
 	Qy.pol = 2;
 	Qy.symx = wabpm_flip_sym(W->symx);   // Ey は Ex と逆のパリティ
 	Qy.symy = wabpm_flip_sym(W->symy);
 
 	std::vector<cplx> ex((size_t)N), ey((size_t)N), px((size_t)N), py((size_t)N);
 	auto load = [&](const Mat &X, long j) {
-		for (long i = 0; i < N; i++) { ex[i] = X(i, j); ey[i] = X(N + i, j); }
+		for (long i = 0; i < N; i++) { ex[i] = X(i, j); if (fv) ey[i] = X(N + i, j); }
 	};
 	auto applyP = [&](const Mat &X) {
-		Mat Y(2 * N, X.cols());
+		Mat Y(M, X.cols());
 		for (long j = 0; j < X.cols(); j++) {
 			load(X, j);
-			wabpm_fv_apply_P(&Q, &ex[0], &ey[0], &n2r[0], &px[0], &py[0]);
-			for (long i = 0; i < N; i++) { Y(i, j) = px[i].real(); Y(N + i, j) = py[i].real(); }
+			if (fv) wabpm_fv_apply_P(&Q, &ex[0], &ey[0], &n2r[0], &px[0], &py[0]);
+			else    wabpm_apply_P(&Q, &ex[0], &n2r[0], &px[0]);
+			for (long i = 0; i < N; i++) { Y(i, j) = px[i].real(); if (fv) Y(N + i, j) = py[i].real(); }
 		}
 		return Y;
 	};
 	auto precond = [&](const Mat &R) {
-		Mat Y(2 * N, R.cols());
+		Mat Y(M, R.cols());
 		for (long j = 0; j < R.cols(); j++) {
 			load(R, j);
 			wabpm_imagdist_step_be(&Qx, &ex[0], &n2r[0]);
-			wabpm_imagdist_step_be(&Qy, &ey[0], &n2r[0]);
-			for (long i = 0; i < N; i++) { Y(i, j) = ex[i].real(); Y(N + i, j) = ey[i].real(); }
+			if (fv) wabpm_imagdist_step_be(&Qy, &ey[0], &n2r[0]);
+			for (long i = 0; i < N; i++) { Y(i, j) = ex[i].real(); if (fv) Y(N + i, j) = ey[i].real(); }
 		}
 		return Y;
 	};
 
 	// 初期空間 : Ex / Ey それぞれにガウシアン × 低次の多項式
 	// (x, y それぞれの偶奇を網羅し、対称な構造でも全ての対称性のモードを含むようにする)
-	const long nb = std::min((long)nModes + 4, 2 * N);     // 収束を速めるため 4 本余分に持つ
-	const long mmax = std::min(std::max(6 * nb, (long)48), 2 * N);
-	Mat T(2 * N, 20);
+	const long nb = std::min((long)nModes + 4, M);     // 収束を速めるため 4 本余分に持つ
+	const long mmax = std::min(std::max(6 * nb, (long)48), M);
+	Mat T(M, 10 * nc);
 	{
 		// 対称境界では鏡像面 (始端) が構造の中心
 		const double wx = (W->symx ? 0.4 : 0.2) * Nx * W->dx, wy = (W->symy ? 0.4 : 0.2) * Ny * W->dy;
@@ -130,12 +136,11 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 			const double g = std::exp(-(x * x) - (y * y));
 			for (int k = 0; k < 10; k++) {
 				const double v = g * std::pow(x, pq[k][0]) * std::pow(y, pq[k][1]);
-				T(i, 2 * k) = v;
-				T(N + i, 2 * k + 1) = v;
+				for (int c = 0; c < nc; c++) T(c * N + i, nc * k + c) = v;
 			}
 		}
 	}
-	Mat V(2 * N, 0), AV(2 * N, 0), X;
+	Mat V(M, 0), AV(M, 0), X;
 	expand(V, T);
 	AV = applyP(V);
 
@@ -184,10 +189,10 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 
 		std::vector<long> act;
 		for (long j = 0; j < nk; j++) if (res[j] >= tol) act.push_back(j);
-		Mat Ra(2 * N, (long)act.size());
+		Mat Ra(M, (long)act.size());
 		for (size_t j = 0; j < act.size(); j++) Ra.col((long)j) = R.col(act[j]);
 		if (m + (long)act.size() > mmax) {
-			V.resize(2 * N, 0);
+			V.resize(M, 0);
 			expand(V, X);
 			AV = applyP(V);
 		}
@@ -202,7 +207,7 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 
 	// 縮退した組の中では任意の線形結合が返るので、Ex の電力比が大きい順になるように
 	// 向きを揃える (HE11 なら 1 本目が x 偏波、2 本目が y 偏波)。
-	for (int s = 0; s < nconv; ) {
+	for (int s = 0; fv && (s < nconv); ) {
 		int e = s + 1;
 		while ((e < nconv) && (std::fabs(mu(e) - mu(s)) / k02 < 1e-7)) e++;
 		if (e - s > 1) {
@@ -223,8 +228,20 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 		long im = 0;
 		while (std::fabs(X(im, j)) < 0.9999 * amax) im++;
 		X.col(j) *= ((X(im, j) < 0) ? -1.0 : 1.0) / X.col(j).norm();
-		for (long i = 0; i < 2 * N; i++) modes[(size_t)j * 2 * N + i] = X(i, j);
+		for (long i = 0; i < M; i++) modes[(size_t)j * M + i] = X(i, j);
 		neff[j] = std::sqrt(mu(j) / k02 + n2max);
 	}
 	return nconv;
+}
+
+int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
+                        int maxIter, double tol, cplx *modes, double *neff)
+{
+	return find_modes(W, n2, 2, nModes, maxIter, tol, modes, neff);
+}
+
+int wabpm_sv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
+                        int maxIter, double tol, cplx *modes, double *neff)
+{
+	return find_modes(W, n2, 1, nModes, maxIter, tol, modes, neff);
 }

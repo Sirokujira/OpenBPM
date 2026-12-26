@@ -1,0 +1,33 @@
+# OpenBPM sample : 半ベクトルのモード解析 (polarization = x | y + modes)
+#
+# 空気中の細長い矩形コア (n = 1.45, 厚さ 1.2um x 長さ 8um, 波長 1.55um)。
+# polarization = x | y では、modes は伝搬と同じ半ベクトル (Stern 差分) の演算子でモードを求める。
+#
+# 期待される物理挙動 :
+#   y 方向に長いので neff^2 = neff_slab^2 - (p λ/(2 Leff))^2 (p = 1, 2, ...)。モード 1, 2 から
+#     sqrt((4 neff1^2 - neff2^2)/3) = 1.348554
+#   が厚さ 1.2um の平板導波路の TM0 (厳密解 1.348329) に一致する (差 +2.3e-4 は格子による)。
+#   polarization = y にすると TE0 (厳密解 1.375243) になる。
+#   excite はモード 1 で励振し、演算子が伝搬と同じなので形が保たれる (overlap eta_1 > 0.9999)。
+OpenBPM 2 2
+title = semi-vector mode analysis (long rectangular core)
+
+xmesh = -1.6e-6 64 1.6e-6
+ymesh = -5e-6 50 5e-6
+zmesh = 0 50 5e-6
+
+material = 1 1.0 0 1 0
+material = 1 2.1025 0 1 0
+geometry = 2 1 -1.6e-6 1.6e-6 -5e-6 5e-6 0 5e-6
+geometry = 3 1 -0.6e-6 0.6e-6 -4e-6 4e-6 0 5e-6
+
+feed = Z 0 0 0 1 0 0
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+refindex = 1.34
+polarization = x
+modes = 4 excite
+
+end
