@@ -77,10 +77,13 @@ double wabpm_guided_threshold(const wabpm_params *W, const std::complex<double> 
 // 完全ベクトル BPM (Ex, Ey を交差項 Pxy / Pyx で結合して同時に伝搬する)
 //   対角ブロックは半ベクトル (Ex : x 方向 Stern, Ey : y 方向 Stern) と同じ。
 //   交差項は不動点反復で陰的に扱う (bpm/wabpm.cpp の説明参照)。
-//   対称境界 (symx/symy) は未対応 (呼び出し側で 0 にすること)。
+//   対称境界 (symx/symy) は Ex のパリティで指定する。Ey は自動的に逆のパリティになる。
 //   戻り値 : 不動点反復の回数 (収束しなかった場合は負)
 // ---------------------------------------------------------------
 #define WABPM_POL_FULL 3
+// 対称境界のパリティを反転する (1 = 対称 <-> 2 = 反対称, 0 = なしはそのまま)。
+// 交差項は x, y の 1 階微分を 1 つずつ含むので、鏡像面について Ex と Ey は必ず逆のパリティになる
+static inline int wabpm_flip_sym(int sym) { return sym ? (3 - sym) : 0; }
 int wabpm_fv_step(const wabpm_params *W, std::complex<double> *Ex, std::complex<double> *Ey,
                   const std::complex<double> *n2);
 // 虚軸伝搬 (backward_euler = 1 なら (1 - aP)E' = E, 0 なら Cayley 型)

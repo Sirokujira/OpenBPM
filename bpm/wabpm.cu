@@ -237,18 +237,22 @@ static void k_cross(struct wabpm_dev D, const cplxd *n2, const cplxd *Ex, const 
 		const long iy = i / D.Nx;
 		cplxd ax = 0.0, ay = 0.0;
 		for (int sx = -1; sx <= 1; sx += 2) {
-			const long jx = ix + sx;
+			long jx = ix + sx;
+			double mx = 1, my0 = 1;      // 鏡像点での Ex / Ey の符号 (Ey は Ex と逆のパリティ)
+			if ((jx < 0) && D.hasSx) { jx = 0; mx = D.sgnx; my0 = -D.sgnx; }
 			if ((jx < 0) || (jx >= D.Nx)) continue;
 			for (int sy = -1; sy <= 1; sy += 2) {
-				const long jy = iy + sy;
+				long jy = iy + sy;
+				double gx = mx, gy = my0;
+				if ((jy < 0) && D.hasSy) { jy = 0; gx *= D.sgny; gy *= -D.sgny; }
 				if ((jy < 0) || (jy >= D.Ny)) continue;
 				const long   k   = jx + jy * D.Nx;                      // 隅の点
 				const double nk  = n2[k].real();
 				const double wxy = nk / n2[jx + iy * D.Nx].real() - 1.0;  // /n²_{i+sx,j}
 				const double wyx = nk / n2[ix + jy * D.Nx].real() - 1.0;  // /n²_{i,j+sy}
 				const double sg  = (double)(sx * sy);
-				ax += (sg * wxy) * Ey[k];
-				ay += (sg * wyx) * Ex[k];
+				ax += (sg * gy * wxy) * Ey[k];
+				ay += (sg * gx * wyx) * Ex[k];
 			}
 		}
 		cx[i] = ax * s;
@@ -442,6 +446,10 @@ static struct wabpm_dev comp_dev(const struct wabpm_gpu *G, int comp)
 	if (G->fv) {
 		D.polx = (comp == 0);
 		D.poly = (comp == 1);
+		if (comp == 1) {   // 対称境界 : Ey は Ex と逆のパリティ
+			D.sgnx = -D.sgnx;
+			D.sgny = -D.sgny;
+		}
 	}
 	return D;
 }

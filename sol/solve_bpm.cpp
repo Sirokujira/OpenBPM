@@ -672,6 +672,12 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     // 完全ベクトル (polarization = full) の Ey 成分。Ex は従来どおり P->E1 / P->Efinal。
     // 未指定時は確保しない (NULL) ので従来の経路には一切影響しない
     const int fullvec = (BPM.pol == 3);
+    // 完全ベクトルの対称境界 : 入力の sym / anti は入射偏波の成分 (0 度なら Ex, 90 度なら Ey) の
+    // 対称性。演算子には Ex のパリティを渡す (Ey は逆のパリティになる, bpm/wabpm.cpp)
+    const int hasSym = (BPM.symx || BPM.symy);
+    const int polY = fullvec && (fabs(sin(BPM.polAngle * DTOR)) > 0.5);
+    const int symxE = polY ? wabpm_flip_sym(BPM.symx) : BPM.symx;
+    const int symyE = polY ? wabpm_flip_sym(BPM.symy) : BPM.symy;
     floatcomplex *E1y = NULL, *E0y = NULL, *EfinalY = NULL;
     if (fullvec) {
         E1y     = (floatcomplex *)calloc((size_t)Nx * Ny, sizeof(floatcomplex));
@@ -866,6 +872,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             // 1 本余分に求める (縮退した組の途中で切れて偏波の向きが定まらないのを防ぐ)
             std::complex<double> *modes = new std::complex<double>[(size_t)(m + 2) * 2 * Nm];
             double *neff = new double[m + 2];
+            Wm.symx = symxE;
+            Wm.symy = symyE;
             const int nFound = wabpm_fv_find_modes(&Wm, n2m, m + 2, 500, 1e-9, modes, neff);
             if (nFound >= m + 1) {
                 const double volt = (NFeed > 0) ? Feed[0].volt : 1;
@@ -907,7 +915,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 }
                 if (io) fprintf(fp, "%s\n", str);
                 fprintf(stdout, "%s\n", str);
-                if (BPM.polAngle != 0) {
+                if ((BPM.polAngle != 0) && !hasSym) {
                     sprintf(str, "*** warning : polarization angle is ignored by launch = mode with"
                                  " full-vector modes other than mode 0 (each mode has its own polarization).");
                     if (io) fprintf(fp, "%s\n", str);
@@ -1009,12 +1017,15 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     std::complex<double> *gy = new std::complex<double>[Nm];
                     for (long i = 0; i < Nm; i++) { fx[i] = 0.0; fy[i] = 0.0; }
                     int okfv = 1;
+                    wabpm_params Wv = Wm;
+                    Wv.symx = symxE;
+                    Wv.symy = symyE;
                     double nfv = 0;
                     for (int pp = 1; pp <= 2; pp++) {
                         const double w = (pp == 1) ? ca : sa;
                         if (fabs(w) < 1e-12) continue;
                         double nm1 = 0;
-                        if (!wabpm_fv_find_mode(&Wm, n2m, pp, 20000, 1e-10, gx, gy, &nm1)) {
+                        if (!wabpm_fv_find_mode(&Wv, n2m, pp, 20000, 1e-10, gx, gy, &nm1)) {
                             okfv = 0;
                             break;
                         }
@@ -1096,8 +1107,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         Wm.n0 = P->n_0;
         Wm.wideangle = 0;
         Wm.pol = 0;
-        Wm.symx = BPM.symx;
-        Wm.symy = BPM.symy;
+        Wm.symx = symxE;
+        Wm.symy = symyE;
 
         // 入力断面の比誘電率 (実部のみ : モードは無損失断面で定義する)
         std::complex<double> *n2m = new std::complex<double>[NN2];
@@ -1157,10 +1168,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             const double kty = k0 * P->n_0 * sin(BPM.tilty * DTOR);
             // 完全ベクトル : モード 1, 2 が縮退していれば (円形・正方形コアの 2 偏波)
             // 偏波角で cos / sin に合成する。縮退していなければモード 1 だけを使う
-            const int degen = fullvec && (nModesFound > 1) && (fabs(modeNeff[0] - modeNeff[1]) < 1e-7);
+            const int degen = fullvec && !hasSym && (nModesFound > 1) && (fabs(modeNeff[0] - modeNeff[1]) < 1e-7);
             const double c1 = degen ? cos(BPM.polAngle * DTOR) : 1.0;
             const double c2 = degen ? sin(BPM.polAngle * DTOR) : 0.0;
-            if (fullvec && !degen && (BPM.polAngle != 0)) {
+            if (fullvec && !degen && !hasSym && (BPM.polAngle != 0)) {
                 sprintf(str, "*** warning : polarization angle is ignored by modes = ... excite"
                              " because mode 1 is not degenerate (the mode has its own polarization).");
                 if (io) fprintf(fp, "%s\n", str);
@@ -1277,6 +1288,13 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         fprintf(stdout, "%s\n", str);
     }
     if (haveTpa) {
+        if (hasSym) {
+            sprintf(str, "*** note : P_in is the power inside the computed domain."
+                         " With symmetry it is 1/%d of the total beam power.",
+                    (BPM.symx && BPM.symy) ? 4 : 2);
+            if (io) fprintf(fp, "%s\n", str);
+            fprintf(stdout, "%s\n", str);
+        }
         for (int n = 0; n < NTpaB; n++) {
             sprintf(str, "ONN: TPA material id = %d, beta = %g [cm/GW] = %g [m/W]",
                     (int)TpaB[n].m, TpaB[n].beta, tpa_mat[TpaB[n].m]);
@@ -1373,8 +1391,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         W.wideangle = BPM.wideangle;
         W.pol = BPM.pol;
         W.damp = BPM.evdamp;
-        W.symx = BPM.symx;
-        W.symy = BPM.symy;
+        W.symx = symxE;
+        W.symy = symyE;
         // PML (複素座標伸長) : 近軸パスと同じ係数を拡張パスにも渡す
         W.gxm = pmlgxm;
         W.gxp = pmlgxp;

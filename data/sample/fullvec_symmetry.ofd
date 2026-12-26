@@ -1,0 +1,44 @@
+# OpenBPM sample : 完全ベクトル BPM + 対称境界 (1/4 領域)
+#
+# fullvec_nanowire.ofd (空気中のシリカ細線, HE11) を x >= 0, y >= 0 の 1/4 領域で計算する。
+# メッシュ点数・メモリは 1/4 になる。
+#
+# 鏡像面では Ex と Ey が必ず逆のパリティになる (交差項が x と y の 1 階微分を 1 つずつ含むため)。
+# symmetry の sym / anti は入射偏波の成分 (polarization = full 0 なら Ex, 90 なら Ey) の対称性で、
+# もう一方の成分は自動的に逆になる。偏波角は 0 / 90 度だけを使える。
+#
+# 軸ごとに sym / anti を変えるときは 2 行に分ける。モードは指定した対称性のものだけが求まる:
+#   symmetry = xy sym                     : HE11
+#   symmetry = x sym  + symmetry = y anti : TE01, HE21  (Ex が x に偶, y に奇)
+#   symmetry = x anti + symmetry = y sym  : TM01, HE21
+#
+# 期待される物理 (全領域の fullvec_nanowire.ofd と同じ値) :
+#   launch の neff = 1.179163 (厳密解 1.176447)、z_end の Ey の電力比 = 1.064e-2 (厳密 1.055e-2)、
+#   モード励振なので出力電力 / 入力 = 1.000 (feed 電圧^2 は計算領域内の電力)
+OpenBPM 2 2
+title = full-vector BPM with symmetry boundaries (quarter domain)
+
+xmesh = 0 40 2e-6
+ymesh = 0 40 2e-6
+zmesh = 0 200 20e-6
+
+# 空気 (n = 1.0) と シリカ (n = 1.45)
+material = 1 1.0 0 1 0
+material = 1 2.1025 0 1 0
+geometry = 2 1 -2e-6 2e-6 -2e-6 2e-6 0 20e-6
+geometry = 3 13 -0.5e-6 0.5e-6 -0.5e-6 0.5e-6 0 20e-6
+
+feed = Z 0 0 0 1 0 0
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+# 参照屈折率を neff の近くに取る (近軸の位相誤差を小さくする)
+refindex = 1.18
+# polarization = full [<偏波角 [deg]>] : 完全ベクトル (0 = x 偏波)
+polarization = full 0
+launch = mode 0
+# x = 0 と y = 0 を鏡像面にする (sym は入射偏波の成分 Ex について。Ey は反対称になる)
+symmetry = xy sym
+
+end

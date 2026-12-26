@@ -33,10 +33,10 @@ CU = ["bpm/FDBPMpropagator.cu", "bpm/wabpm.cu", "src/cuda_Main.cu"] + [
 
 # (名前, 元のサンプル, 除く行の先頭, 加える行, 許容する相対差)
 # 倍精度の経路は反復の打ち切り (相対 1e-10) と float での保存、近軸カーネルは float の丸めが差になる
-WIRE = [(r"^([xy]mesh = \S+) 80 ", r"\1 50 "), (r"^zmesh = 0 (?:200 20e-6|50 5e-6)$", "zmesh = 0 12 1.2e-6"),
+WIRE = [(r"^([xy]mesh = \S+) (?:80|40) ", r"\1 50 "), (r"^zmesh = 0 (?:200 20e-6|50 5e-6)$", "zmesh = 0 12 1.2e-6"),
         (r" 0 (?:20|5)e-6$", " 0 1.2e-6")]
 FIBER = [(r"^zmesh = 0 200 200e-6$", "zmesh = 0 12 12e-6"), (r" 0 200e-6$", " 0 12e-6")]
-FV, VM, FB = "fullvec_nanowire.ofd", "vector_modes.ofd", "fiber.ofd"
+FV, VM, FB, SY = "fullvec_nanowire.ofd", "vector_modes.ofd", "fiber.ofd", "fullvec_symmetry.ofd"
 CASES = [
     ("fullvec_mode0", FV, (), (), 1e-6),
     ("fullvec_angle30", FV, ("polarization",), ("polarization = full 30",), 1e-6),
@@ -49,6 +49,11 @@ CASES = [
     ("fullvec_modes_excite30", VM, ("polarization",), ("polarization = full 30",), 1e-6),
     ("fullvec_wa2_evdamp", VM, (), ("wideangle = 2", "evdamp = 0.1"), 1e-5),
     ("fullvec_uniform", FV, ("launch", "geometry = 3"), ("beam = 0.6e-6",), 1e-6),
+    ("fullvec_sym_mode0", SY, (), ("modes = 2",), 1e-6),
+    ("fullvec_sym_anti", SY, ("symmetry", "launch"),
+     ("symmetry = x sym", "symmetry = y anti", "beam = 0.6e-6", "evdamp = 0.1"), 1e-6),
+    ("fullvec_sym_angle90", SY, ("polarization", "launch"),
+     ("polarization = full 90", "beam = 0.6e-6", "wideangle = 2", "tpa = 3 100"), 1e-5),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
     ("semivec_wa2_evdamp", FV, ("polarization",),
      ("polarization = x", "wideangle = 2", "evdamp = 0.05"), 1e-5),
