@@ -96,7 +96,13 @@ cmake --build build -j
     (屈折率・係数・励振・伝搬) をやり直すため、最終波長の結果は単独実行と同じになり、
     `spectrum.csv` も CPU 版と同じ形式で出力します。**GPU 実機での実行検証は未実施**で、
     実行時に「実機未検証」の note を表示します。
+  - `polarization = full` (完全ベクトル BPM)・`wideangle = 2` (分離しない広角)・`evdamp` も
+    CUDA 版に実装済みです。**GPU 実機での実行検証は未実施**で、実行時に note を表示します。
   - ビルドは CUDA 12.0 で確認済みです (GPU 実機での実行検証は未実施)。
+  - GPU が無い環境では **`python3 tools/cuda_emu/run.py`** で、CUDA 版のコードを CPU 上で
+    模擬実行して CPU 版と数値を比較できます (Linux + gcc、CUDA Toolkit 不要)。式・添字・転送の
+    誤りは分かりますが、スレッド間の競合や実機の丸め・性能は分からないので、実機での確認の
+    代わりにはなりません。
 - MPI 版: `-DWITH_MPI=ON` (要 MPI + 並列 HDF5。例: `libopenmpi-dev libhdf5-openmpi-dev`)
   - `obpm_mpi` は OpenFDTD 由来の **FDTD 時間領域ソルバー (BPM ではない)**。
     `mpirun -np <N> ./bin/obpm_mpi <input>.ofd` で実行します。
@@ -201,6 +207,11 @@ BPM を適用したサンプル (波長 1.55um):
 | `data/fiber_gi_mmf.ofd` | GI 型マルチモードファイバ (放物分布の 8 層近似)。自己集束のピッチが理論値と一致 (実測 1150um / 理論 1145um) |
 | `data/fiber_taper.ofd` | テーパファイバ (コア半径 4.1 -> 2.0um を階段近似)。断熱モード変換 (P/P0=0.998, 急峻接続との対比) |
 | `data/tilt_wideangle.ofd` | 広角 BPM (Pade(1,1))。20 度チルトビームの横変位が厳密値 z*tan(20)=21.8um へ収束 (近軸は z*sin(20)=20.5um で頭打ち) |
+| `data/sample/tilt_diagonal.ofd` | 分離しない広角 BPM (`wideangle = 2`)。方位 45 度へ 20 度傾けたビームの重心の傾きが厳密値 tan(20)/√2 = 0.25737 に合う (−0.7%。`wideangle = 1` は −3.6%、近軸は −6.6%) |
+| `data/sample/nanowire_evdamp.ofd` | エバネッセント成分の減衰 (`evdamp`)。空気中のシリカ細線をガウシアンで励振。発散せず HE11 に落ち着き、出口の Ey 電力比 1.067e-2 / 厳密場 1.055e-2 (`evdamp` なしでは電力が約 240 倍に発散) |
+| `data/sample/vector_mode_beat.ofd` | 完全ベクトルの高次モード励振 (`launch = mode 0 2` = HE11 + TE01)。ビーム中心 y のビート周期 9.638um が neff からの理論値 9.637um と +0.01% で一致 (`tools/check_vector_mode_beat.py`) |
+| `data/sample/vector_modes.ofd` | 完全ベクトルのモード解析。空気中のシリカ細線 (a=0.8um) の HE11 ×2 / TE01 / TM01 / HE21 ×2 を厳密解と +1.7e-3〜+4.1e-3 (階段近似の誤差、格子に対し収束) で再現 |
+| `data/sample/fullvec_nanowire.ofd` | 完全ベクトル BPM (`polarization = full`)。空気中のシリカ細線 (n=1.45, a=0.5um) を HE11 型モードで励振。neff 1.179163 / ベクトル厳密解 1.176447 (スカラー LP01 は 1.225891)、交差偏波 Ey の電力比 1.064e-2 / 厳密場 1.055e-2 |
 | `data/slab_polarization.ofd` | 半ベクトル BPM。高コントラストスラブ (n=2.0/1.0) の界面電界ジャンプ TE 0.875/解析0.876, TM 3.14/解析3.23 |
 | `data/waveguide.ofd` | ステップインデックス導波路 (コア 4um 角 n=1.450 / クラッド n=1.444)。コアへのビーム閉じ込め |
 | `data/freespace.ofd` | 均一媒質中のガウシアンビーム回折。解析解 w(z)=w0*sqrt(1+(z/zR)^2) と比較可能 |
@@ -220,6 +231,10 @@ BPM を適用したサンプル (波長 1.55um):
   `/metadata/lambda`, `/metadata/n_0`, `/metadata/beam_w0` : BPM パラメータ、
   `/metadata/mode_neff` : モード励振 (`launch = mode`) 時の実効屈折率
   (ガウシアン励振では 0))。
+  `polarization = full` (完全ベクトル) 指定時は `/field/Efinal_r`, `/field/Efinal_i` が
+  Ex 成分になり、Ey 成分を `/field/Efinal_y_r`, `/field/Efinal_y_i` に追加で出力します。
+  `/field/Ixz`・`/field/Iyz`・`/field/frames`・`/trace/*` の強度は |Ex|^2 + |Ey|^2 です
+  (`frames = ... complex` の複素電界は Ex 成分)。
 
 #### 系列データの独立変数は「時間」ではなく z
 
@@ -292,8 +307,9 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 | `beam` | `beam = <w0[m]> [<x0[m]> <y0[m]>]` | 入射ガウシアンビームのウェスト (1/e^2 強度半径) と中心。中心省略時は `feed` 位置 (なければ領域中心) |
 | `refindex` | `refindex = <n0>` | BPM の参照屈折率。省略時は領域中心の材料から自動取得 |
 | `bend` | `bend = <RoC[m]> [<dir[deg]> [<rho_e>]]` | 曲げ半径 (等価屈折率法 n_eq = n*exp(x/RoC))。dir は曲げ方向 (0 = +x)、rho_e は弾性光学係数。省略時は直線 |
-| `polarization` | `polarization = <scalar\|x\|y>` | 半ベクトル BPM の偏波方向。x/y 指定時は偏波方向の界面で D 法線成分連続 (Stern 差分) を反映。省略時はスカラー |
-| `wideangle` | `wideangle = <0\|1>` | 広角 BPM (Pade(1,1))。屈折率項を演算子内部に含めた一般化 ADI で伝搬。省略時は近軸 |
+| `polarization` | `polarization = <scalar\|x\|y>` / `polarization = full [<角度[deg]>]` | 半ベクトル BPM の偏波方向。x/y 指定時は偏波方向の界面で D 法線成分連続 (Stern 差分) を反映。省略時はスカラー。`full` は**完全ベクトル BPM** (Ex/Ey を交差項 Pxy/Pyx で結合。入射は偏波角で Ex = cos, Ey = sin に分配、既定 0 = x)。`launch = mode 0` 単独と併用すると完全ベクトルの基本モード (HE11 型) で励振する (高次モード・重ね合わせも完全ベクトルのモードを使う。番号は `launch` の行を参照)。`symmetry` とは併用不可 (入力エラー)。空気クラッド級の高コントラスト 2D 構造では、ガウシアン励振で偽の成長モードが出るため `evdamp` を併用する。CUDA 版も対応 (実機未検証) |
+| `wideangle` | `wideangle = <0\|1\|2>` | 広角 BPM (Pade(1,1))。`1` は屈折率項を演算子内部に含めた一般化 ADI で伝搬 (高速だが、x/y を分離して解くため、x, y **両方向**に傾く波や導波モードの位相に dz に依らない誤差が残る)。`2` は**分離せずに反復法 (BiCGSTAB) で解く**ので、この誤差が無く、無損失スカラーの電力も厳密に保存する。計算時間は `1` の 10 倍程度、高コントラストではさらに増える。CUDA 版も対応 (実機未検証)。省略時は近軸 |
+| `evdamp` | `evdamp = <beta>` | エバネッセント成分 (z 方向に伝搬しない成分) の減衰係数 (無次元、0〜1)。高コントラストの半ベクトル / 完全ベクトルで現れる**偽の成長モードを止める**。目安は半ベクトル `0.05`、完全ベクトル `0.1` (空気クラッドのシリカ細線。必要な強さは格子・dz にほぼ依らないが屈折率差で変わり、シリコン細線の完全ベクトルでは 0.4 程度の見積もり)。導波・小角成分の減衰は ((neff²−n0²)/n0²)² に比例して小さいので、`refindex` を neff の近くに取ること。`wideangle = 1` とは併用不可 (入力エラー。`0` か `2` を使う)。CUDA 版も対応 (実機未検証)。省略時 0 = 減衰なし (従来動作) |
 | `beamtilt` | `beamtilt = <tx[deg]> [<ty[deg]>]` | 入射ビームの傾き (横方向波数の位相ランプ)。`launch = mode` / `modes = ... excite` と併用した場合はモード界にも同じ位相ランプが適用される |
 | `frames` | `frames = <interval> [complex]` | `|E(x,y)|^2` スナップショットの記録間隔 (z ステップ単位)。`/field/frames` (nframes x Ny x Nx) へ出力。`complex` 指定時は複素電界も `/field/frames_r`, `/field/frames_i` へ出力 (位相表示用、容量 3 倍)。省略時 (0) は記録なし |
 | `taper` | `taper = <ratio>` | 出口での横方向スケール比 (入口 = 1)。屈折率分布を z に沿って相似縮小/拡大する (座標変換)。省略時 1 |
@@ -301,8 +317,8 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 | `symmetry` | `symmetry = <x\|y\|xy> [sym\|anti]` | 対称境界。指定軸のメッシュ始端を鏡像面とし計算領域を 1/2〜1/4 に削減 (既定 sym)。**メッシュ・出力とも半領域**になる。省略時は対称境界なし |
 | `ripfile` | `ripfile = <path>` | 屈折率分布の直接入力 (geometry の代わりに使用)。`.csv` は 2D (Ny 行 x Nx 列の実数 n、z 不変)、`.h5`/`.hdf5` はデータセット `/rip/n` (2D: Ny x Nx / 3D: Nz x Ny x Nx)。寸法はメッシュと厳密一致。相対パスは入力 .ofd のディレクトリ基準でも解決。TPA の β は従来どおり geometry の材料 ID から決まる。省略時は geometry から構築 (従来動作) |
 | `pml` | `pml = <width[m]> [<R0>]` | 横方向境界の PML (複素座標伸長)。`width` = 層厚 [m] (4 辺の内側に確保)、`R0` = 目標往復振幅反射率 (既定 `1e-20`、かすめ入射 kx = k0·n0 基準で `sigma_max = -(m+1)ln(R0)/(2 k0 n0 W)`, m = 3)。指定時は従来の端部吸収体を無効化する。省略時は従来の吸収体 (後方互換) |
-| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析 (虚軸伝搬法)。導波条件 (n_clad < neff) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振)。省略時は解析なし |
-| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを虚軸伝搬法 (`bpm/modes.cpp`) で求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化されるため係数は分岐比のみを決める。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
+| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析 (虚軸伝搬法)。導波条件 (n_clad < neff) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振)。`polarization = full` と併用すると**完全ベクトルのモード** (HE / EH / TE / TM) をブロック Davidson 法で求め、Ex を `/modes/mode<i>`、Ey を `/modes/mode<i>_y` に出力する。縮退した 2 偏波は x 偏波・y 偏波の順に揃え、`excite` では偏波角で合成する (完全ベクトルのモードは互いに厳密には直交しないため、`/trace/overlap` の和は 1 をわずかに超えることがある)。省略時は解析なし |
+| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを虚軸伝搬法 (`bpm/modes.cpp`) で求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化されるため係数は分岐比のみを決める。`polarization = full` では番号は**完全ベクトルのモード**の neff 降順 (`/modes/mode<i>` の i − 1。円形コアなら 0, 1 = HE11 の x / y 偏波、続いて TE01 など) で、偏波角が効くのは `mode 0` 単独のときだけ (それ以外で指定すると warning)。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
 | `wlsweep` | `wlsweep = <0\|1>` | 波長掃引。`frequency2` の全点を順に計算し、各波長の透過率を `spectrum.csv` (lambda_m, frequency_Hz, transmission) へ出力する。`/field` と HDF5 メタデータは**最終波長**の結果。省略時 (0) は先頭波長のみ = 従来動作。CUDA 版も対応 (実機未検証) |
 | `tpa` | `tpa = <material id> <beta[cm/GW]>` | 材料に二光子吸収 (TPA) 係数 beta を付与 (複数行可)。省略時は線形計算 |
 | `powersweep` | `powersweep = <Pmin[W]> <Pmax[W]> <npoints> [log\|lin]` | 入力パワー掃引 (既定 lin)。`activation_curve.csv` に P_out(P_in) を出力。省略時は従来の単発計算 |
@@ -458,7 +474,7 @@ PR (base = main)・手動実行 (workflow_dispatch)** です。
 
 | ジョブ | 実行条件 | 内容 |
 |---|---|---|
-| `build-cpu` (Linux/gcc) | すべて | CPU ビルド + `ctest` + `fiber.ofd` スモーク + `data/` 全サンプルスモーク + ONN 活性化関数の定量検証 |
+| `build-cpu` (Linux/gcc) | すべて | CPU ビルド + `ctest` + `fiber.ofd` スモーク + `data/` 全サンプルスモーク + ONN 活性化関数の定量検証 + CUDA 版の模擬実行と CPU 版との比較 (`tools/cuda_emu`) |
 | `build-macos` (AppleClang + Homebrew libomp/Eigen) | **PR 以外** (main push / タグ / 手動) | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-windows` (MSVC + Ninja + vcpkg) | すべて | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-cuda` | すべて | CUDA Toolkit を導入し `obpm_cuda` のコンパイル・リンクを検証 (ランナーに GPU は無いため実行はしない) |

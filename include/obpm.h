@@ -241,8 +241,10 @@ EXTERN struct {
 	double RoC;               // bend radius of curvature [m] (0 = straight)
 	double bendDir;           // bend direction [deg] (0 = +x)
 	double rho_e;             // effective elasto-optic coefficient
-	int    pol;               // polarization: 0 = scalar, 1 = x (semivectorial), 2 = y
-	int    wideangle;         // 0 = paraxial, 1 = wide-angle Pade(1,1)
+	int    pol;               // polarization: 0 = scalar, 1 = x (semivectorial), 2 = y, 3 = full-vector
+	double polAngle;          // full-vector の入射偏波角 [deg] (0 = x, 90 = y, 既定 0)
+	int    wideangle;         // 0 = paraxial, 1 = wide-angle Pade(1,1) (ADI split), 2 = Pade(1,1) unsplit
+	double evdamp;            // evanescent-wave damping coefficient (dimensionless, 0 = off)
 	double tiltx, tilty;      // beam tilt angle [deg]
 	int    frames;            // |E(x,y)|^2 snapshot interval [z-steps] (0 = off)
 	int    framesComplex;     // 1 = also record complex field (frames_r/frames_i)

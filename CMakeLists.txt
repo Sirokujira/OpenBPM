@@ -382,7 +382,7 @@ if (WITH_CUDA)
             #add_executable(obpm_cuda ${CUDA_SOURCES} src/cuda_Main.cu)
             #add_executable(obpm_cuda ${CUDA_SOURCES} ${OBJECT_FILES} src/cuda_Main.cu)
             # bpm/wabpm.cpp / bpm/modes.cpp はホスト側モード解析 (modes キーワード) 用
-            add_executable(obpm_cuda ${SOURCES2} ${CUDA_SOURCES} bpm/FDBPMpropagator.cu bpm/wabpm.cu bpm/wabpm.cpp bpm/modes.cpp src/cuda_Main.cu)
+            add_executable(obpm_cuda ${SOURCES2} ${CUDA_SOURCES} bpm/FDBPMpropagator.cu bpm/wabpm.cu bpm/wabpm.cpp bpm/modes.cpp bpm/vmodes.cpp src/cuda_Main.cu)
             if(MSVC)
                 # MSVC の既定スタック 1MB では FDTD ループが不足する (CPU 版と同じ 16MB)
                 target_link_options(obpm_cuda PRIVATE /STACK:16777216)
@@ -393,6 +393,8 @@ if (WITH_CUDA)
 
             # Link CUDA libraries
             target_link_libraries(obpm_cuda PRIVATE ${CUDA_LIBRARIES})
+            # bpm/vmodes.cpp (完全ベクトルのモード解析, ホスト側) が Eigen を使う
+            target_link_libraries(obpm_cuda PRIVATE Eigen3::Eigen)
 
             # オプションとして C++ 実行ファイルも追加（CUDA 無効時のデフォルト動作用）
             #set(DEFAULT_TARGET obpm_cuda)
@@ -522,7 +524,7 @@ else()
         if(MSVC)
             set_source_files_properties(bpm/FDBPMpropagator.c PROPERTIES LANGUAGE CXX)
         endif()
-        add_executable(obpm ${SOURCES} bpm/initfield.cpp bpm/FDBPMpropagator.c bpm/wabpm.cpp bpm/modes.cpp sol/solve_bpm.cpp src/sol_Main.cpp)
+        add_executable(obpm ${SOURCES} bpm/initfield.cpp bpm/FDBPMpropagator.c bpm/wabpm.cpp bpm/modes.cpp bpm/vmodes.cpp sol/solve_bpm.cpp src/sol_Main.cpp)
         #target_link_libraries(obpm glfw)
         #target_link_libraries(obpm OpenGL::GL)
 
@@ -592,7 +594,7 @@ if (WITH_TESTS)
     add_executable(test_modes tests/test_modes.cpp bpm/modes.cpp bpm/wabpm.cpp)
     add_executable(test_allset tests/test_allset.cpp bpm/modes.cpp bpm/wabpm.cpp)
     add_executable(test_pml tests/test_pml.cpp bpm/wabpm.cpp)
-    add_executable(test_fullvec tests/test_fullvec.cpp bpm/modes.cpp bpm/wabpm.cpp)
+    add_executable(test_fullvec tests/test_fullvec.cpp bpm/vmodes.cpp bpm/modes.cpp bpm/wabpm.cpp)
     # スカラー近軸カーネルは C (float _Complex) のため、テストも C で書く。
     # MSVC の C コンパイラは C99 _Complex を扱えないため、カーネル本体と同様に
     # C++ (std::complex<float>) としてコンパイルする (bpm_prototype.h が切替)
@@ -602,6 +604,7 @@ if (WITH_TESTS)
     add_executable(test_fdbpm tests/test_fdbpm.c bpm/FDBPMpropagator.c)
     target_link_libraries(test_fdbpm PRIVATE ${MATH_LIB})
     target_link_libraries(test_allset PRIVATE Eigen3::Eigen)
+    target_link_libraries(test_fullvec PRIVATE Eigen3::Eigen)
     foreach(t test_wabpm test_modes test_allset test_fdbpm test_pml test_fullvec)
         target_include_directories(${t} PRIVATE "${PROJECT_SOURCE_DIR}/include")
         if (OpenMP_CXX_FOUND)

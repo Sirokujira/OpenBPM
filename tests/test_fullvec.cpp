@@ -97,6 +97,31 @@ static double he1_eq(const Fiber &f, double ne)
          - (1 / (U * U) + 1 / (W * W)) * (1 / (U * U) + r / (W * W));
 }
 
+// HE / EH (nu = 2)、TE0m、TM0m の固有値方程式
+static double he2_eq(const Fiber &f, double ne)
+{
+    double U, W;
+    uw_of(f, ne, &U, &W);
+    const double jt = (bessel_ref_j(1, U) - 2 * bessel_ref_j(2, U) / U) / (U * bessel_ref_j(2, U));
+    const double kt = (-bessel_ref_k(1, W) - 2 * bessel_ref_k(2, W) / W) / (W * bessel_ref_k(2, W));
+    const double r = (f.n2 / f.n1) * (f.n2 / f.n1);
+    return (jt + kt) * (jt + r * kt)
+         - 4 * (1 / (U * U) + 1 / (W * W)) * (1 / (U * U) + r / (W * W));
+}
+static double te0_eq(const Fiber &f, double ne)
+{
+    double U, W;
+    uw_of(f, ne, &U, &W);
+    return bessel_ref_j(1, U) / (U * bessel_ref_j(0, U)) + bessel_ref_k(1, W) / (W * bessel_ref_k(0, W));
+}
+static double tm0_eq(const Fiber &f, double ne)
+{
+    double U, W;
+    uw_of(f, ne, &U, &W);
+    return f.n1 * f.n1 * bessel_ref_j(1, U) / (U * bessel_ref_j(0, U))
+         + f.n2 * f.n2 * bessel_ref_k(1, W) / (W * bessel_ref_k(0, W));
+}
+
 // LP01 (弱導波近似) の固有値方程式 U J1/J0 = W K1/K0
 static double lp01_eq(const Fiber &f, double ne)
 {
@@ -197,7 +222,7 @@ int main(void)
     const double k0 = 2 * M_PI / lambda;
 
     // --- 1. スカラー帰着 (一様媒質) ---
-    for (int wa = 0; wa < 2; wa++) {
+    for (int wa = 0; wa < 3; wa++) {
         const int N = 48;
         const double dx = 0.25e-6, n0 = 1.444;
         wabpm_params Wf, Ws;
@@ -227,8 +252,12 @@ int main(void)
         }
         char det[128];
         std::snprintf(det, sizeof(det), "max|E_fv - E_scalar| = %.3g", md);
-        check_true(wa ? "uniform medium -> scalar (wide-angle)" : "uniform medium -> scalar (paraxial)",
-                   md == 0.0, det);
+        // 分離しない Pade は Ex と Ey を 1 本の反復法で同時に解くため丸めは一致しない。
+        // 許容は 1 ステップの相対残差 1e-10 × 20 ステップに対し余裕 5 倍
+        static const char *const nam[3] = {"uniform medium -> scalar (paraxial)",
+                                           "uniform medium -> scalar (wide-angle)",
+                                           "uniform medium -> scalar (unsplit wide-angle)"};
+        check_true(nam[wa], (wa == 2) ? (md < 1e-8) : (md == 0.0), det);
     }
 
     // --- 2-5. 高コントラストファイバの HE11 ---
@@ -370,15 +399,19 @@ int main(void)
         const double he = largest_root(f2, he1_eq);
         // 近軸の位相速度の理論値 : beta - k0 n0 = k0 (neff^2 - n0^2)/(2 n0)
         const double npar = f2.n2 + (nm * nm - f2.n2 * f2.n2) / (2 * f2.n2);
-        double nph[2] = {0, 0}, etam = 0;
-        for (int wa = 0; wa < 2; wa++) {
+        double nph[3] = {0, 0, 0}, eta[3] = {0, 0, 0}, pw[3] = {0, 0, 0};
+        int itmax = 0;
+        for (int wa = 0; wa < 3; wa++) {
             wabpm_params P = Q;
             P.n0 = f2.n2;        // 参照屈折率をクラッドに取る (X = (neff^2 - n0^2)/n0^2 ~ 0.029)
             P.wideangle = wa;
             P.dz = 0.25e-6;
             const int nz = 80;   // z = 20um
             std::vector<cplx> Px = Gx, Py = Gy;
-            for (int iz = 0; iz < nz; iz++) wabpm_fv_step(&P, &Px[0], &Py[0], &m2[0]);
+            for (int iz = 0; iz < nz; iz++) {
+                const int r = wabpm_fv_step(&P, &Px[0], &Py[0], &m2[0]);
+                if (wa == 2) itmax = std::max(itmax, (r < 0) ? 1000 : r);
+            }
             cplx ov = 0;
             double p0 = 0, p1 = 0;
             for (size_t i = 0; i < Px.size(); i++) {
@@ -392,15 +425,217 @@ int main(void)
             double ph = std::arg(ov);
             ph += 2 * M_PI * std::round((expect - ph) / (2 * M_PI));
             nph[wa] = P.n0 - ph / (k0 * nz * P.dz);
-            if (wa) etam = std::norm(ov) / (p0 * p1);
+            eta[wa] = std::norm(ov) / (p0 * p1);
+            pw[wa] = p1 / p0;
         }
         char det[256];
         std::snprintf(det, sizeof(det),
                       "mode %.7f (HE11 %.7f): wide-angle %.7f (diff %+.1e, tol 1e-4), paraxial %.7f (diff %+.1e, theory %+.1e), overlap %.6f",
-                      nm, he, nph[1], nph[1] - nm, nph[0], nph[0] - nm, npar - nm, etam);
+                      nm, he, nph[1], nph[1] - nm, nph[0], nph[0] - nm, npar - nm, eta[1]);
         check_true("wide-angle propagation (moderate contrast)",
-                   okm && (std::fabs(nph[1] - nm) < 1e-4) && (etam > 0.98)
+                   okm && (std::fabs(nph[1] - nm) < 1e-4) && (eta[1] > 0.98)
                    && (std::fabs(nph[0] - npar) < 5e-6), det);
+        std::snprintf(det, sizeof(det),
+                      "neff %.7f vs mode %.7f (diff %+.1e), 1 - overlap %.1e, P/P0 - 1 = %+.1e, iters <= %d",
+                      nph[2], nm, nph[2] - nm, 1 - eta[2], pw[2] - 1, itmax);
+        // 分離誤差が無ければモードは形を保ち、位相は Pade(1,1) の理論誤差 -2.3e-7 だけ
+        // ずれる。基準 nm 自体が虚軸伝搬の ADI 分離誤差を持つので許容は 2e-6
+        // (分離した広角の誤差 5.3e-5 の 1/25)
+        check_true("unsplit wide-angle propagation",
+                   (std::fabs(nph[2] - nm) < 2e-6) && (1 - eta[2] < 1e-6)
+                   && (std::fabs(pw[2] - 1) < 1e-5) && (itmax < 100), det);
+    }
+
+    // --- 8. evdamp : 固有モードの減衰率 (解析式) ---
+    // 一様媒質 + Dirichlet 境界では sin(m pi (i+1)/(N+1)) が差分演算子の厳密な固有関数で、
+    // 1 ステップの振幅比は |1 + d- p| / |1 + d+ p| (近軸は増分形の ADI の式)。
+    // dz -> 0 の連続極限は exp(-k0 n0 dz beta X^2/16 / |1 + (w + i beta/2) X/4|^2)
+    for (int wa = 0; wa <= 2; wa += 2) {
+        const int N = 32;
+        const double d = 0.1e-6, nb = 1.2, beta = 0.1;
+        wabpm_params Q;
+        setup(&Q, N, d, k0, nb);
+        Q.pol = 0;
+        Q.wideangle = wa;
+        Q.dz = 0.02e-6;
+        Q.damp = beta;
+        const std::vector<cplx> m2((size_t)N * N, cplx(nb * nb, 0.0));
+        const int mm[2] = {1, 12};   // 小角 (X = -0.08) とエバネッセント (X = -9.9)
+        double g[2], rel[2], X[2];
+        for (int t = 0; t < 2; t++) {
+            const double q = std::sin(0.5 * M_PI * mm[t] / (N + 1)), l = -4 * q * q / (d * d);
+            X[t] = 2 * l / (k0 * k0 * nb * nb);
+            std::vector<cplx> E((size_t)N * N);
+            double p0 = 0, p1 = 0;
+            for (int iy = 0; iy < N; iy++) {
+                for (int ix = 0; ix < N; ix++) {
+                    E[ix + (size_t)iy * N] = std::sin(M_PI * mm[t] * (ix + 1) / (N + 1))
+                                           * std::sin(M_PI * mm[t] * (iy + 1) / (N + 1));
+                    p0 += std::norm(E[ix + (size_t)iy * N]);
+                }
+            }
+            for (int s = 0; s < 10; s++) wabpm_step(&Q, &E[0], &m2[0]);
+            for (size_t i = 0; i < E.size(); i++) p1 += std::norm(E[i]);
+            g[t] = -std::log(p1 / p0) / (2 * 10 * Q.dz);     // 振幅の減衰定数 [1/m]
+            const double w = (wa == 2) ? 1.0 : 0.0, h = k0 * nb * Q.dz, Y = X[t] / 4;
+            const cplx dp(w, h + beta / 2), dm(w, -h + beta / 2);
+            // 近軸の増分形 : 1 + (d- - d+) p / ((1 + d+ px)(1 + d+ py)), px = py = p/2
+            const double a = (wa == 2) ? std::abs((1.0 + dm * Y) / (1.0 + dp * Y))
+                                       : std::abs(1.0 + (dm - dp) * Y / ((1.0 + dp * (Y / 2)) * (1.0 + dp * (Y / 2))));
+            rel[t] = g[t] / (-std::log(a) / Q.dz) - 1;
+        }
+        char det[192];
+        std::snprintf(det, sizeof(det), "X = %.3f: %.3e /m (rel %+.1e), X = %.2f: %.3e /m (rel %+.1e)",
+                      X[0], g[0], rel[0], X[1], g[1], rel[1]);
+        // 小角成分の減衰は 1 ステップ 1e-6 程度なので、反復法の残差 1e-10 に対し 1e-3 とする
+        check_true(wa ? "evdamp decay rate (unsplit wide-angle)" : "evdamp decay rate (paraxial)",
+                   (std::fabs(rel[0]) < 1e-3) && (std::fabs(rel[1]) < 1e-6) && (g[1] > 100 * g[0]), det);
+    }
+
+    // --- 9. evdamp : 高コントラストの偽の成長モードを止め、導波モードは減らさない ---
+    {
+        const int M = 40;
+        const double d = 0.1e-6;
+        std::vector<cplx> m2((size_t)M * M);
+        for (int iy = 0; iy < M; iy++) {
+            for (int ix = 0; ix < M; ix++) {
+                const double x = coord(ix, M, d), y = coord(iy, M, d);
+                m2[ix + (size_t)iy * M] = ((x * x + y * y) < fib.a * fib.a) ? fib.n1 * fib.n1 : fib.n2 * fib.n2;
+            }
+        }
+        wabpm_params Q;
+        setup(&Q, M, d, k0, 1.18);
+        Q.dz = 0.1e-6;
+        double pw[2], ph[2];   // z = 100um, 50um の電力比
+        for (int t = 0; t < 2; t++) {
+            Q.damp = t ? 0.1 : 0.0;
+            std::vector<cplx> Gx((size_t)M * M), Gy((size_t)M * M);
+            double p0 = 0, p1 = 0;
+            for (int iy = 0; iy < M; iy++) {
+                for (int ix = 0; ix < M; ix++) {
+                    const double x = coord(ix, M, d), y = coord(iy, M, d);
+                    Gx[ix + (size_t)iy * M] = std::exp(-(x * x + y * y) / (fib.a * fib.a));
+                    p0 += std::norm(Gx[ix + (size_t)iy * M]);
+                }
+            }
+            for (int s = 0; s < 1000; s++) {
+                wabpm_fv_step(&Q, &Gx[0], &Gy[0], &m2[0]);
+                if (s == 499) {
+                    double ps = 0;
+                    for (size_t i = 0; i < Gx.size(); i++) ps += std::norm(Gx[i]) + std::norm(Gy[i]);
+                    ph[t] = ps / p0;
+                }
+            }
+            for (size_t i = 0; i < Gx.size(); i++) p1 += std::norm(Gx[i]) + std::norm(Gy[i]);
+            pw[t] = p1 / p0;
+        }
+        // 導波モード (テスト 2 のモード, n0 = neff) の電力
+        wabpm_params P = W;
+        P.n0 = nfv;
+        P.wideangle = 0;
+        P.dz = 0.1e-6;
+        P.damp = 0.1;
+        std::vector<cplx> Px = Ex, Py = Ey;
+        double p0 = 0, p1 = 0;
+        for (int s = 0; s < 100; s++) wabpm_fv_step(&P, &Px[0], &Py[0], &n2[0]);
+        for (size_t i = 0; i < Px.size(); i++) {
+            p0 += std::norm(Ex[i]) + std::norm(Ey[i]);
+            p1 += std::norm(Px[i]) + std::norm(Py[i]);
+        }
+        char det[192];
+        std::snprintf(det, sizeof(det), "Gaussian P/P0 at 50/100um = %.3g/%.3g (off) -> %.3g/%.3g (0.1), HE11 mode 10um P/P0 - 1 = %.1e",
+                      ph[0], pw[0], ph[1], pw[1], p1 / p0 - 1);
+        // 演算子が非正規なので ∫|E|² は保存量ではなく、放射とモードの干渉で 1 の周りを
+        // 数 % ～ 10% 動く。成長の有無は後半 (50 -> 100um) で増えないことで判定する。
+        // モードの減衰は X² に比例し n0 = neff では 0 (残りはモード形の誤差分)
+        check_true("evdamp stops spurious growth", (pw[0] > 10 * ph[0]) && (pw[1] < 1.05 * ph[1]) && (pw[1] < 1.2) && (std::fabs(p1 / p0 - 1) < 1e-4), det);
+    }
+
+    // --- 10. 分離しない広角が収束しない条件でも壊れた界を返さない ---
+    // 1.45 / 空気で dz が小さいと反復が収束しない (dz を広げるのが正しい対処)。
+    // そのときは負の戻り値と、初期推定 (ADI) より残差の小さい界を返すこと
+    {
+        const int M = 64;
+        const double d = 0.0625e-6;
+        wabpm_params Q;
+        setup(&Q, M, d, k0, 1.18);
+        Q.pol = 0;
+        Q.wideangle = 2;
+        Q.dz = 0.05e-6;
+        std::vector<cplx> m2((size_t)M * M), E((size_t)M * M);
+        double p0 = 0, p1 = 0;
+        for (int iy = 0; iy < M; iy++) {
+            for (int ix = 0; ix < M; ix++) {
+                const double x = coord(ix, M, d), y = coord(iy, M, d);
+                m2[ix + (size_t)iy * M] = ((x * x + y * y) < fib.a * fib.a) ? fib.n1 * fib.n1 : fib.n2 * fib.n2;
+                E[ix + (size_t)iy * M] = std::exp(-(x * x + y * y) / (fib.a * fib.a));
+                p0 += std::norm(E[ix + (size_t)iy * M]);
+            }
+        }
+        int nneg = 0;
+        for (int s = 0; s < 5; s++) if (wabpm_step(&Q, &E[0], &m2[0]) < 0) nneg++;
+        for (size_t i = 0; i < E.size(); i++) p1 += std::norm(E[i]);
+        char det[128];
+        std::snprintf(det, sizeof(det), "non-converged %d / 5 steps, P/P0 = %.6f", nneg, p1 / p0);
+        check_true("unsplit wide-angle stays bounded", std::fabs(p1 / p0 - 1) < 0.05, det);
+    }
+
+    // --- 11. 高次を含むベクトルモード (ブロック Davidson, bpm/vmodes.cpp) ---
+    // a = 0.8um (V = 3.41) では HE11 (x2), TE01, TM01, HE21 (x2) の 6 本が導波する。
+    // LP11 群の分裂 (TE01 - HE21 = 0.055) は完全ベクトルでしか出ない
+    {
+        const Fiber f3 = {1.45, 1.0, 0.8e-6, k0};
+        const int M = 80, nm = 8;    // 導波する本数より多く要求する
+        const double d = 0.05e-6;
+        const size_t MM = (size_t)M * M;
+        std::vector<cplx> m2(MM), md(MM * 2 * nm);
+        for (int iy = 0; iy < M; iy++) {
+            for (int ix = 0; ix < M; ix++) {
+                const double x = coord(ix, M, d), y = coord(iy, M, d);
+                m2[ix + (size_t)iy * M] = ((x * x + y * y) < f3.a * f3.a) ? f3.n1 * f3.n1 : f3.n2 * f3.n2;
+            }
+        }
+        wabpm_params Q;
+        setup(&Q, M, d, k0, 1.2);
+        double ne[8] = {0};
+        const int nf = wabpm_fv_find_modes(&Q, &m2[0], nm, 500, 1e-9, &md[0], ne);
+        const double ex[6] = {largest_root(f3, he1_eq), largest_root(f3, he1_eq), largest_root(f3, te0_eq),
+                              largest_root(f3, tm0_eq), largest_root(f3, he2_eq), largest_root(f3, he2_eq)};
+        static const char *const lab[6] = {"HE11x", "HE11y", "TE01", "TM01", "HE21a", "HE21b"};
+        char det[256];
+        std::snprintf(det, sizeof(det), "found %d (expected 6)", nf);
+        check_true("vector modes : number of guided modes", nf == 6, det);
+        double maxres = 0;
+        for (int m = 0; (m < nf) && (m < 6); m++) {
+            // 残差 |P x - mu x| / k0^2 を独立に計算する
+            std::vector<cplx> px(MM), py(MM);
+            const cplx *fx = &md[MM * 2 * m], *fy = fx + MM;
+            wabpm_fv_apply_P(&Q, fx, fy, &m2[0], &px[0], &py[0]);
+            const double mu = k0 * k0 * (ne[m] * ne[m] - Q.n0 * Q.n0);
+            double r = 0, pey = 0, divr = 0, rotr = 0, tot = 0;
+            for (size_t i = 0; i < MM; i++) {
+                r += std::norm(px[i] - mu * fx[i]) + std::norm(py[i] - mu * fy[i]);
+                pey += std::norm(fy[i]);
+                const double x = coord((int)(i % M), M, d), y = coord((int)(i / M), M, d);
+                const double rr = std::sqrt(x * x + y * y);
+                divr += std::norm((x * fx[i] + y * fy[i]) / rr);    // 動径成分 Er
+                rotr += std::norm((-y * fx[i] + x * fy[i]) / rr);   // 方位角成分 E_phi
+                tot += std::norm(fx[i]) + std::norm(fy[i]);
+            }
+            maxres = std::max(maxres, std::sqrt(r / tot) / (k0 * k0));
+            // 階段近似 (dx = a/16) の誤差は 1 次で、dx を半分にすると TE01 +4.0e-3 -> +2.5e-3、
+            // TM01 +4.1e-3 -> +1.3e-3、HE21 +3.1e-3 -> +1.2e-3 と減ることを確認している
+            std::snprintf(det, sizeof(det), "%.6f vs exact %.6f (err %+.1e, tol 5e-3), Er %.4f, Ephi %.4f, Ey %.4f",
+                          ne[m], ex[m], ne[m] - ex[m], divr / tot, rotr / tot, pey / tot);
+            bool shape = true;
+            if (m == 0) shape = (pey / tot < 0.02);                 // x 偏波に揃えてある
+            if (m == 1) shape = (pey / tot > 0.98);
+            if (m == 2) shape = (rotr / tot > 0.99);                // TE01 : 方位角成分のみ
+            if (m == 3) shape = (divr / tot > 0.99);                // TM01 : 動径成分のみ
+            check_true(std::string("vector mode ") + lab[m], (std::fabs(ne[m] - ex[m]) < 5e-3) && shape, det);
+        }
+        std::snprintf(det, sizeof(det), "max residual %.1e, HE11 splitting %.1e", maxres, ne[0] - ne[1]);
+        check_true("vector modes are eigenfunctions of P", (maxres < 1e-8) && (std::fabs(ne[0] - ne[1]) < 1e-9), det);
     }
 
     std::printf("\n%s : %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);

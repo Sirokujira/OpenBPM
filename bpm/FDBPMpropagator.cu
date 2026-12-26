@@ -244,6 +244,7 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   // precisePower を実際の場の電力へ同期させる (そうしないと fieldCorrection が
   // PML の吸収をそのまま打ち消してしまい、境界で反射したのと同じ結果になる)。
   // TPA で precisePower を同率で減らしているのと同じ理由。
+  // P はブロック内のコピーなので、デバイス上の本体は syncPmlPower で同期する。
   if(P->pmlxm) P->precisePower = P->EfieldPower;
   float fieldCorrection = sqrtf((float)P->precisePower/P->EfieldPower);
   float cosvalue = cosf(-P->twistPerStep*iz); // Minus is because we go from the rotated frame to the source frame
@@ -290,6 +291,13 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   }
 
   atomicAdd(&P_global->precisePowerDiff,precisePowerDiffThread);
+}
+
+// PML 使用時の precisePower の同期 (本体側)。applyMultiplier の直前に呼ぶ。
+// これが無いと最終的な precisePower (出力電力) に PML の吸収が反映されない
+__global__
+void syncPmlPower(struct parameters *P) {
+  if(P->pmlxm) P->precisePower = P->EfieldPower;
 }
 
 __global__
@@ -516,6 +524,7 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, mxArray const *prhs[]) {
       substep1b<<<nBlocks, blockDims>>>(P_dev); // yx -> yx
       substep2a<<<nBlocks, blockDims>>>(P_dev); // yx -> xy
       substep2b<<<nBlocks, blockDims>>>(P_dev); // xy -> xy
+      syncPmlPower<<<1,1>>>(P_dev);
       applyMultiplier<<<nBlocks, blockDims>>>(P_dev,iz,D_dev); // xy -> xy
       #else
       substep1a(P);

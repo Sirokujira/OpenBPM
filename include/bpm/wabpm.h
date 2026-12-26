@@ -19,7 +19,7 @@ struct wabpm_params {
 	double dx, dy, dz;   // 格子幅 [m]
 	double k0;           // 真空波数 [1/m]
 	double n0;           // 参照屈折率
-	int    wideangle;    // 0 = 近軸, 1 = Pade(1,1)
+	int    wideangle;    // 0 = 近軸, 1 = Pade(1,1) の ADI 分離, 2 = Pade(1,1) を分離せずに解く
 	int    pol;          // 0 = スカラー, 1 = x 偏波 (半ベクトル), 2 = y 偏波,
 	                     // 3 = 完全ベクトル (WABPM_POL_FULL, wabpm_fv_* で使用)
 	// 対称境界 : インデックス 0 の手前 (半セル外) に鏡像面を置く
@@ -36,11 +36,14 @@ struct wabpm_params {
 	const std::complex<double> *gxp = nullptr;
 	const std::complex<double> *gym = nullptr;
 	const std::complex<double> *gyp = nullptr;
+	// エバネッセント成分の減衰係数 β (無次元, 0 = なし)。bpm/wabpm.cpp の step_coef 参照
+	double damp = 0;
 };
 
 // 1 ステップ伝搬 (E, n2 は Nx*Ny, 行優先 [iy*Nx+ix])
 // n2 は複素比誘電率 (= 複素屈折率の2乗, 損失は負の虚部)
-void wabpm_step(const wabpm_params *W, std::complex<double> *E, const std::complex<double> *n2);
+// 戻り値 : wideangle = 2 では反復回数 (収束しなかった場合は負)。それ以外は常に 1
+int wabpm_step(const wabpm_params *W, std::complex<double> *E, const std::complex<double> *n2);
 
 // 虚軸伝搬 1 ステップ (モード解析用)
 // (1 - a P) E' = (1 + a P) E, a = dz/(4 k0 n0) を解く。P の固有値が
@@ -92,6 +95,12 @@ void wabpm_fv_apply_P(const wabpm_params *W, const std::complex<double> *Ex,
 int wabpm_fv_find_mode(const wabpm_params *W, const std::complex<double> *n2, int pol_in,
                        int maxIter, double tol, std::complex<double> *Ex,
                        std::complex<double> *Ey, double *neff);
+// 完全ベクトルの導波モードを neff の降順に nModes 個まで求める (bpm/vmodes.cpp)。
+//   modes : nModes * 2 * (Nx*Ny) [出力, 各モード Ex, Ey の順。|Ex|^2 + |Ey|^2 の和で正規化]
+//   tol   : 残差 |P x - mu x| / k0^2 のしきい値 (neff^2 の単位)
+//   戻り値は収束したモード数。モードは一般に互いに直交しない (P が自己共役でないため)
+int wabpm_fv_find_modes(const wabpm_params *W, const std::complex<double> *n2, int nModes,
+                        int maxIter, double tol, std::complex<double> *modes, double *neff);
 
 #endif
 
@@ -105,19 +114,20 @@ typedef thrust::complex<double> wabpm_cplx;
 
 struct wabpm_gpu;  // opaque
 
+// 完全ベクトル (W->pol = WABPM_POL_FULL) では電界を Ex, Ey の順に 2*Nx*Ny 要素で受け渡す
+// (下の E_host)。
 // コンテキスト生成 (E_host : 初期電界, mult_host : 端部吸収体, いずれも Nx*Ny)
 extern struct wabpm_gpu *wabpm_gpu_create(const wabpm_params *W,
                                           const wabpm_cplx *E_host, const float *mult_host);
 // 1 ステップ伝搬 (n2_host : このスライスの複素比誘電率) + 吸収体適用
-extern void wabpm_gpu_step(struct wabpm_gpu *G, const wabpm_cplx *n2_host);
+// 戻り値は反復回数 (収束しなければ負)。反復しない組み合わせでは 1 (wabpm_step / wabpm_fv_step と同じ)
+extern int wabpm_gpu_step(struct wabpm_gpu *G, const wabpm_cplx *n2_host);
 // z 断面の統計量を集計 (acc_host : 6 要素。sum|E|^2, sum x|E|^2, sum y|E|^2,
 //   sum x^2|E|^2, sum y^2|E|^2, peak。xc_dev/yc_dev/acc_dev は呼び出し側が確保)
 extern void wabpm_gpu_trace(struct wabpm_gpu *G, const double *xc_dev, const double *yc_dev,
                             double *acc_dev, double *acc_host);
 // TPA を 1 ステップ分適用 (beta_host : このスライスの TPA 係数 [m/W], Nx*Ny)
 extern void wabpm_gpu_tpa(struct wabpm_gpu *G, const float *beta_host, double dz);
-// 行 iy の電界をホストへ取得 (Ixz 記録用)
-extern void wabpm_gpu_get_row(struct wabpm_gpu *G, int iy, wabpm_cplx *row_host);
 // 全電界をホストへ取得
 extern void wabpm_gpu_get_field(struct wabpm_gpu *G, wabpm_cplx *E_host);
 // 解放

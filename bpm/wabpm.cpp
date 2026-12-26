@@ -19,6 +19,11 @@ ADI 分離:
   (1 + d+ Px) E = E      (陰的 x : 行毎の三重対角)
   (1 + d+ Py) E = E      (陰的 y : 列毎の三重対角)
 
+  この分離の誤差は (d+^2 - d-^2) Px Py。近軸は d+ = -d- なので 0 だが、
+  Pade(1,1) では i dz/(4 k0^3 n0^3) Px Py が残り、dz を細かくしても消えない
+  (√(1+X+Y) の交差項 -XY/4 が抜けることに相当する)。wideangle = 2 では
+  分離せずに (1 + d+ P) E' = (1 + d- P) E をそのまま解く (unsplit_step)。
+
 半ベクトル (Stern) 差分 : 偏波方向の 2 階微分を
   d/dx[(1/n^2) d(n^2 E)/dx]_i
   = [a_i E_{i-1} + b_i E_i + c_i E_{i+1}] / dx^2
@@ -225,22 +230,66 @@ static void adi_step(const wabpm_params *W, cplx *E, const cplx *n2, cplx dp, cp
 	delete[] T;
 }
 
-void wabpm_step(const wabpm_params *W, cplx *E, const cplx *n2)
+// 1 ステップの係数 d+ / d-
+//
+// W->damp = β > 0 のときは両方に iβ/(8 k0² n0²) を足す。dz -> 0 で
+//   ∂E/∂z = -i k0 n0 R(X) E,  R(X) = (X/2)/(1 + (w + iβ/2) X/4)   (w = 0 近軸, 1 広角)
+// となり Im R = -(β X²/16)/|1 + (w + iβ/2) X/4|² <= 0、すなわち成分 X が減衰する。
+// 導波・小角成分 (|X| << 1) の減衰は X² に比例して小さく、エバネッセント成分
+// (X < -1) は強く減衰する。近軸 / Pade(1,1) は本来減衰するエバネッセント成分を
+// 振幅 1 のまま運ぶため、半ベクトル / 完全ベクトルの演算子がそこに持つ複素固有値が
+// そのまま成長モードになる。それを止めるための係数 (虚軸伝搬では使わない)。
+static void step_coef(const wabpm_params *W, cplx *dp, cplx *dm)
 {
 	const double k0 = W->k0;
 	const double n0 = W->n0;
-
-	cplx dp, dm;
+	const double b = 0.5 * W->damp;
 	if (W->wideangle) {
-		dp = cplx(1.0,  k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
-		dm = cplx(1.0, -k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
+		*dp = cplx(1.0,  k0 * n0 * W->dz + b) / (4 * k0 * k0 * n0 * n0);
+		*dm = cplx(1.0, -k0 * n0 * W->dz + b) / (4 * k0 * k0 * n0 * n0);
 	}
 	else {
-		dp = cplx(0.0,  W->dz / (4 * k0 * n0));
-		dm = cplx(0.0, -W->dz / (4 * k0 * n0));
+		const double c = b / (4 * k0 * k0 * n0 * n0);
+		*dp = cplx(0.0,  W->dz / (4 * k0 * n0) + c);
+		*dm = cplx(0.0, -W->dz / (4 * k0 * n0) + c);
 	}
+}
 
-	adi_step(W, E, n2, dp, dm);
+static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
+                        const cplx *n2, cplx dp, cplx dm);
+
+// 減衰 (damp > 0) 付きの近軸 1 ステップ : 増分形の ADI
+//
+//   (1 + d+ Px)(1 + d+ Py)(E' - E) = (d- - d+) P E
+//
+// 通常の積の形 (adi_step) は分離誤差 (d+² - d-²) Px Py を持ち、減衰を入れると
+// これが 0 でなくなって、P E = 0 の導波モードまで減衰してしまう (高コントラストでは
+// Px E と Py E が個別に大きい)。増分形では P E = 0 なら厳密に E' = E。
+// 安定性 : d+ = i s, s = δ + c (δ = dz/(4k0n0), c = 減衰) とすると、実固有値
+// px, py (p = px + py, q = px py) に対する増幅率は
+//   ((1 - s²q)² + (c - δ)² p²) / ((1 - s²q)² + (c + δ)² p²) <= 1  (無条件安定)
+// c = 0 では積の形と数学的に同じ (丸めを変えないため damp = 0 では使わない)。
+static void delta_step(const wabpm_params *W, cplx *E, const cplx *n2, cplx dp, cplx dm)
+{
+	const long N = (long)W->Nx * W->Ny;
+	cplx *R = new cplx[N];
+	wabpm_apply_P(W, E, n2, R);
+	for (long i = 0; i < N; i++) R[i] *= (dm - dp);
+	adi_implicit(W, (W->pol == 1), (W->pol == 2), R, n2, dp);
+	for (long i = 0; i < N; i++) E[i] += R[i];
+	delete[] R;
+}
+
+static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cplx dp, cplx dm);
+
+int wabpm_step(const wabpm_params *W, cplx *E, const cplx *n2)
+{
+	cplx dp, dm;
+	step_coef(W, &dp, &dm);
+	if (W->wideangle == 2) return unsplit_step(W, 0, E, NULL, n2, dp, dm);
+	if (!W->wideangle && (W->damp > 0)) delta_step(W, E, n2, dp, dm);
+	else                                adi_step(W, E, n2, dp, dm);
+	return 1;
 }
 
 void wabpm_imagdist_step(const wabpm_params *W, cplx *E, const cplx *n2)
@@ -440,18 +489,55 @@ static int fv_adi(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cpl
 
 int wabpm_fv_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2)
 {
-	const double k0 = W->k0;
-	const double n0 = W->n0;
 	cplx dp, dm;
-	if (W->wideangle) {
-		dp = cplx(1.0,  k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
-		dm = cplx(1.0, -k0 * n0 * W->dz) / (4 * k0 * k0 * n0 * n0);
-	}
-	else {
-		dp = cplx(0.0,  W->dz / (4 * k0 * n0));
-		dm = cplx(0.0, -W->dz / (4 * k0 * n0));
-	}
+	step_coef(W, &dp, &dm);
+	if (W->wideangle == 2) return unsplit_step(W, 1, Ex, Ey, n2, dp, dm);
+	if (!W->wideangle && (W->damp > 0)) return fv_delta_step(W, Ex, Ey, n2, dp, dm);
 	return fv_adi(W, Ex, Ey, n2, dp, dm);
+}
+
+// delta_step の完全ベクトル版。増分 F = E' - E について
+//   (1 + d+ D) F^{k+1} = (d- - d+)(D + C) E - d+ C F^k   (D の逆は ADI 分解)
+// を不動点反復で解く (初期値 F = 0)。戻り値は反復回数 (収束しなければ負)
+static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cplx dp, cplx dm)
+{
+	const long N = (long)W->Nx * W->Ny;
+	const int  maxit = 50;
+	const double tol2 = 1e-24;   // 電界に対する相対変化 1e-12 (fv_adi と同じ)
+	cplx *buf = new cplx[(size_t)N * 8]();
+	cplx *Rx = buf,         *Ry = buf + N,     *Fx = buf + 2 * N, *Fy = buf + 3 * N;
+	cplx *cx = buf + 4 * N, *cy = buf + 5 * N, *Gx = buf + 6 * N, *Gy = buf + 7 * N;
+
+	wabpm_fv_apply_P(W, Ex, Ey, n2, Rx, Ry);
+	double nrm = 0;
+	for (long i = 0; i < N; i++) {
+		Rx[i] *= (dm - dp);
+		Ry[i] *= (dm - dp);
+		nrm += std::norm(Ex[i]) + std::norm(Ey[i]);
+	}
+	int it;
+	for (it = 1; it <= maxit; it++) {
+		apply_cross(W, n2, Fx, Fy, cx, cy);
+		for (long i = 0; i < N; i++) {
+			Gx[i] = Rx[i] - dp * cx[i];
+			Gy[i] = Ry[i] - dp * cy[i];
+		}
+		adi_implicit(W, 1, 0, Gx, n2, dp);
+		adi_implicit(W, 0, 1, Gy, n2, dp);
+		double dif = 0;
+		for (long i = 0; i < N; i++) {
+			dif += std::norm(Gx[i] - Fx[i]) + std::norm(Gy[i] - Fy[i]);
+			Fx[i] = Gx[i];
+			Fy[i] = Gy[i];
+		}
+		if (dif <= tol2 * nrm) break;
+	}
+	for (long i = 0; i < N; i++) {
+		Ex[i] += Fx[i];
+		Ey[i] += Fy[i];
+	}
+	delete[] buf;
+	return (it <= maxit) ? it : -maxit;
 }
 
 int wabpm_fv_imagdist_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, int backward_euler)
@@ -475,4 +561,169 @@ void wabpm_fv_apply_P(const wabpm_params *W, const cplx *Ex, const cplx *Ey,
 	}
 	delete[] cx;
 	delete[] cy;
+}
+
+// ===================================================================
+// 分離しない Pade(1,1) (wideangle = 2)
+//
+//   A E' = b,  A = 1 + d+ P,  b = (1 + d- P) E
+// を、従来の ADI の陰的部分 M = (1 + d+ Px)(1 + d+ Py) を右前処理にした
+// BiCGSTAB で解く (A - M = -d+^2 Px Py なので M は A の良い近似)。
+// P が実対称 (スカラー・無損失) なら |1 + d- p| = |1 + d+ p| (d- = conj(d+)) で
+// ユニタリ、すなわち電力を厳密に保存する。初期推定は従来の ADI の 1 ステップ。
+// 高コントラストで dz が小さいと A の固有値 1 + X/4 + i(k0 n0 dz)X/4 が X = -4 付近で
+// 0 に近づき、反復が増えるか収束しない。その場合は残差が最小だった反復値を返す
+// (初期推定の ADI より残差は悪くならない)。戻り値が負になるので呼び出し側で警告する。
+// 完全ベクトル (fv = 1) では P に交差項 Pxy / Pyx も含める (前処理は対角ブロック)。
+// ===================================================================
+
+// 内積 Σ conj(a) b。行ごとの和を行番号順に足すので結果はスレッド数に依らない
+static cplx dot(long Nx, long rows, const cplx *a, const cplx *b)
+{
+	cplx *row = new cplx[rows];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+	for (long r = 0; r < rows; r++) {
+		cplx s = 0;
+		for (long i = r * Nx; i < (r + 1) * Nx; i++) s += std::conj(a[i]) * b[i];
+		row[r] = s;
+	}
+	cplx sum = 0;
+	for (long r = 0; r < rows; r++) sum += row[r];
+	delete[] row;
+	return sum;
+}
+
+// out = (1 + d P) v  (fv = 1 のとき v, out は [Ex, Ey] を連結した 2N 要素)
+static void apply_shifted(const wabpm_params *W, int fv, const cplx *n2, cplx d,
+                          const cplx *v, cplx *out)
+{
+	const long N = (long)W->Nx * W->Ny;
+	const long M = fv ? (2 * N) : N;
+	if (fv) wabpm_fv_apply_P(W, v, v + N, n2, out, out + N);
+	else    wabpm_apply_P(W, v, n2, out);
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+	for (long i = 0; i < M; i++) out[i] = v[i] + d * out[i];
+}
+
+// out = M^-1 v (ADI の陰的部分)
+static void precond(const wabpm_params *W, int fv, const cplx *n2, cplx dp,
+                    const cplx *v, cplx *out)
+{
+	const long N = (long)W->Nx * W->Ny;
+	const long M = fv ? (2 * N) : N;
+	for (long i = 0; i < M; i++) out[i] = v[i];
+	if (fv) {
+		adi_implicit(W, 1, 0, out,     n2, dp);
+		adi_implicit(W, 0, 1, out + N, n2, dp);
+	}
+	else {
+		adi_implicit(W, (W->pol == 1), (W->pol == 2), out, n2, dp);
+	}
+}
+
+static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
+                        const cplx *n2, cplx dp, cplx dm)
+{
+	const long Nx = W->Nx;
+	const long N = Nx * W->Ny;
+	const long M = fv ? (2 * N) : N;
+	const long rows = M / Nx;
+	const int    maxit = 500;
+	const double tol2  = 1e-20;   // 相対残差 1e-10 の 2 乗
+
+	cplx *buf = new cplx[(size_t)M * 10];
+	cplx *x  = buf,         *b = buf + M,     *r = buf + 2 * M;
+	cplx *r0 = buf + 3 * M, *p = buf + 4 * M, *v = buf + 5 * M;
+	cplx *t  = buf + 6 * M, *y = buf + 7 * M, *z = buf + 8 * M;
+	cplx *best = buf + 9 * M;   // 残差が最小だった反復値
+
+	for (long i = 0; i < N; i++) x[i] = Ex[i];
+	if (fv) for (long i = 0; i < N; i++) x[N + i] = Ey[i];
+	apply_shifted(W, fv, n2, dm, x, b);
+
+	// 初期推定 : 従来の ADI 1 ステップ
+	if (fv) {
+		adi_explicit(W, 1, 0, x,     n2, dm, t);
+		adi_explicit(W, 0, 1, x + N, n2, dm, t);
+		adi_implicit(W, 1, 0, x,     n2, dp);
+		adi_implicit(W, 0, 1, x + N, n2, dp);
+	}
+	else {
+		adi_step(W, x, n2, dp, dm);
+	}
+
+	const double bn = dot(Nx, rows, b, b).real();
+	int it = 0, ok = 0, restart = 1;
+	cplx rho = 1, alpha = 1, omega = 1;
+	double rbest = 0;
+	if (bn <= 0) ok = 1;   // 界が 0
+	else {
+		apply_shifted(W, fv, n2, dp, x, r);
+		for (long i = 0; i < M; i++) r[i] = b[i] - r[i];
+		rbest = dot(Nx, rows, r, r).real();
+		if (rbest <= tol2 * bn) ok = 1;
+		for (long i = 0; i < M; i++) best[i] = x[i];
+	}
+	while (!ok && (it < maxit)) {
+		it++;
+		if (restart) {
+			for (long i = 0; i < M; i++) { r0[i] = r[i]; p[i] = r[i]; }
+			rho = dot(Nx, rows, r0, r);
+			restart = 0;
+		}
+		precond(W, fv, n2, dp, p, y);
+		apply_shifted(W, fv, n2, dp, y, v);
+		const cplx r0v = dot(Nx, rows, r0, v);
+		if (std::abs(r0v) == 0) break;
+		alpha = rho / r0v;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+		for (long i = 0; i < M; i++) {
+			x[i] += alpha * y[i];
+			r[i] -= alpha * v[i];
+		}
+		if (dot(Nx, rows, r, r).real() <= tol2 * bn) { ok = 1; break; }
+		precond(W, fv, n2, dp, r, z);
+		apply_shifted(W, fv, n2, dp, z, t);
+		const double tt = dot(Nx, rows, t, t).real();
+		if (tt == 0) break;
+		omega = dot(Nx, rows, t, r) / tt;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+		for (long i = 0; i < M; i++) {
+			x[i] += omega * z[i];
+			r[i] -= omega * t[i];
+		}
+		const double rn = dot(Nx, rows, r, r).real();
+		if (rn <= tol2 * bn) { ok = 1; break; }
+		if (!(rn < 1e6 * bn)) break;   // 発散・NaN
+		if (rn < rbest) {
+			rbest = rn;
+			for (long i = 0; i < M; i++) best[i] = x[i];
+		}
+		const cplx rho1 = dot(Nx, rows, r0, r);
+		// 影の残差とほぼ直交したら (破綻)、現在の残差から始め直す
+		if ((std::norm(rho1) <= 1e-28 * rn * dot(Nx, rows, r0, r0).real()) || (std::abs(omega) == 0)) {
+			restart = 1;
+			continue;
+		}
+		const cplx beta = (rho1 / rho) * (alpha / omega);
+		rho = rho1;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+		for (long i = 0; i < M; i++) p[i] = r[i] + beta * (p[i] - omega * v[i]);
+	}
+
+	const cplx *res = ok ? x : best;
+	for (long i = 0; i < N; i++) Ex[i] = res[i];
+	if (fv) for (long i = 0; i < N; i++) Ey[i] = res[N + i];
+	delete[] buf;
+	return ok ? ((it > 0) ? it : 1) : -((it > 0) ? it : 1);
 }

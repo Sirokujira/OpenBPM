@@ -302,6 +302,14 @@ int plot2dBpm(void)
 	hsize_t dr[2], di[2];
 	double *er = read2d(file, "/field/Efinal_r", dr);
 	double *ei = read2d(file, "/field/Efinal_i", di);
+	/* 完全ベクトル (polarization = full) のときだけ Ey がある。強度は両成分の和にし、
+	   Ey 単独のページも追加する */
+	hsize_t dyr[2] = {0, 0}, dyi[2] = {0, 0};
+	double *yr = NULL, *yi = NULL;
+	if (H5Lexists(file, "/field/Efinal_y_r", H5P_DEFAULT) > 0) {
+		yr = read2d(file, "/field/Efinal_y_r", dyr);
+		yi = read2d(file, "/field/Efinal_y_i", dyi);
+	}
 	if ((er != NULL) && (ei != NULL) &&
 	    (dr[0] == di[0]) && (dr[1] == di[1])) {
 		const int ny = (int)dr[0], nx = (int)dr[1];
@@ -310,6 +318,14 @@ int plot2dBpm(void)
 			for (size_t i = 0; i < (size_t)ny * nx; i++) {
 				mag[i] = er[i] * er[i] + ei[i] * ei[i];
 			}
+			const int hasEy = (yr != NULL) && (yi != NULL) &&
+			                  (dyr[0] == dr[0]) && (dyr[1] == dr[1]) &&
+			                  (dyi[0] == dr[0]) && (dyi[1] == dr[1]);
+			if (hasEy) {
+				for (size_t i = 0; i < (size_t)ny * nx; i++) {
+					mag[i] += yr[i] * yr[i] + yi[i] * yi[i];
+				}
+			}
 			const double x0 = (nx == Nx) ? Xn[0] : 0;
 			const double x1 = (nx == Nx) ? Xn[Nx] : nx;
 			const double y0 = (ny == Ny) ? Yn[0] : 0;
@@ -317,11 +333,21 @@ int plot2dBpm(void)
 			contourPage(mag, ny, nx, "BPM final field |E(x,y)|^2 [dB]",
 			            "x[m]", "y[m]", x0, x1, y0, y1);
 			pages++;
+			if (hasEy) {
+				for (size_t i = 0; i < (size_t)ny * nx; i++) {
+					mag[i] = yr[i] * yr[i] + yi[i] * yi[i];
+				}
+				contourPage(mag, ny, nx, "BPM final field |Ey(x,y)|^2 [dB]",
+				            "x[m]", "y[m]", x0, x1, y0, y1);
+				pages++;
+			}
 			free(mag);
 		}
 	}
 	free(er);
 	free(ei);
+	free(yr);
+	free(yi);
 
 	/* ── 伝搬スナップショット frames (nframes x Ny x Nx) ──
 	   入力に frames = <interval> を指定した場合のみ存在する。

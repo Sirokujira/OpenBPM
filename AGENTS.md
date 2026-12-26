@@ -61,6 +61,8 @@ LP モード、GI 自己集束ピッチ、チルト変位) は `.claude/rules/ph
 | `bpm/FDBPMpropagator.c/.cu` | スカラー近軸カーネル (BPM-MATLAB 移植) |
 | `bpm/wabpm.cpp/.cu` | 広角/半ベクトルの一般化 ADI (倍精度) |
 | `bpm/modes.cpp` | モードソルバ (虚軸伝搬法)。`launch = mode` と `modes = <n>` から使用 |
+| `bpm/vmodes.cpp` | 完全ベクトルのモードソルバ (ブロック Davidson 法, Eigen 使用)。`polarization = full` の `modes = <n>` から使用 |
+| `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、Linux + gcc) |
 | `sol/input_data.c` | .ofd パーサ。BPM 拡張キーワードもここ |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `tests/` | ctest 11 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN/モードビート/波長掃引) |
@@ -118,7 +120,8 @@ obpm_post の入力) + `activation_curve.csv` / `spectrum.csv` (掃引指定時)
 
 - 実装漏れ対応は `docs/implementation-checklist.md` を起点にし、対応後は
   同ファイルの状態 (✅/現状/検証内容) を更新する。
-- GPU 実機は CI の開発環境にないため、CUDA 変更は「CUDA 12.0 でのコンパイル検証」まで。
+- GPU 実機は CI の開発環境にないため、CUDA 変更は「CUDA 12.0 でのコンパイル検証」と
+  `python3 tools/cuda_emu/run.py` (CPU 上の模擬実行と CPU 版との数値比較) まで。
   その旨をコミット/チェックリストに明記する (2026-08-21 に Windows + CUDA 13.1 +
   RTX 3060 で `obpm_cuda` の実行を確認した実績はあるが、CI では通らない)。
 - 規約の詳細は `.claude/rules/` にある (physics-validation / keyword-wiring /

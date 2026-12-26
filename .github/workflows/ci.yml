@@ -213,6 +213,45 @@ jobs:
                print "slab mode OK: neff = " $NF; ok = 1 }
                END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
 
+      # 完全ベクトル BPM : 空気中のシリカ細線 (n = 1.45 / 1.0, a = 0.5um) を HE11 型モードで
+      # 励振する。判定 (期待値は data/sample/fullvec_nanowire.ofd と tests/test_fullvec.cpp):
+      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179163 (階段近似 +2.7e-3)。
+      #     ±4e-3。スカラー (LP01 = 1.2259) に退行すると 0.05 ずれて検出できる
+      #   - Ey 電力比 : 厳密場 1.0549e-2 に対し実測 1.0642e-2 (+0.9%)。±5%。
+      #     交差項が効かない (半ベクトルに退行) と 0 になる
+      #   - 電力保存 : モード励振なので output power / 入力 = 1 (±1e-3)
+      #   - 偏波角 90 度 : Ey が主成分になる (Ey 比 0.98936)
+      - name: Smoke test — full-vector BPM (HE11 of a silica nanowire)
+        run: |
+          mkdir -p /tmp/smoke-fv && cp "$GITHUB_WORKSPACE/data/sample/fullvec_nanowire.ofd" /tmp/smoke-fv/
+          cd /tmp/smoke-fv
+          sed 's/^polarization = full 0/polarization = full 90/' fullvec_nanowire.ofd > fv90.ofd
+          for c in fullvec_nanowire fv90; do
+            "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out $c.ofd
+            grep -q "normal end" obpm.log
+            mv time_series_data.h5 $c.h5
+            mv obpm.log $c.log
+          done
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; err = v - 1.176447; if (err < 0) err = -err
+               if (err > 4e-3) { print "FAIL: full-vector neff " v " vs HE11 1.176447"; exit 1 }
+               print "full-vector neff OK: " v " (HE11 1.176447)"; ok = 1 }
+               /output power/ { p = $(NF-1) + 0
+               if (p < 0.999 || p > 1.001) { print "FAIL: output power " p " != 1"; exit 1 } }
+               END { if (!ok) { print "FAIL: full-vector launch line not found"; exit 1 } }' fullvec_nanowire.log
+          python3 - <<'EOF'
+          import h5py, numpy as np
+          def eyfrac(name):
+              f = h5py.File(name + ".h5", "r")
+              ex = f["/field/Efinal_r"][()] + 1j * f["/field/Efinal_i"][()]
+              ey = f["/field/Efinal_y_r"][()] + 1j * f["/field/Efinal_y_i"][()]
+              return float(np.sum(abs(ey)**2) / np.sum(abs(ex)**2 + abs(ey)**2))
+          fr = eyfrac("fullvec_nanowire")
+          assert abs(fr / 1.0549e-2 - 1) < 0.05, f"Ey fraction {fr:.4e} vs exact 1.0549e-2"
+          f90 = eyfrac("fv90")
+          assert f90 > 0.98, f"polarization angle 90: Ey fraction {f90:.4f} (expected 0.989)"
+          print(f"full-vector OK: Ey fraction {fr:.4e} (exact 1.0549e-2, {100*(fr/1.0549e-2-1):+.1f}%), angle 90 -> {f90:.4f}")
+          EOF
+
       # 傾いたビームの横変位 (広角検証) : 重心 <x>(z) の傾きを直線フィットし、
       # 広角 (Pade(1,1)) は厳密値 tan(20deg)、近軸は sin(20deg) と比べる (±2.5%)。
       # このメッシュ (dx = 0.125um, dz = 0.25um) の実測は -1.41% / -1.27% で、
@@ -238,6 +277,54 @@ jobs:
               assert abs(err) < 0.025, f"{name}: slope {s:.5f} vs {label}(20deg) {ref:.5f} (err {err*100:.2f}%)"
               print(f"tilt {name} OK: slope {s:.5f} vs {label}(20deg) {ref:.5f} ({err*100:+.2f}%)")
           EOF
+
+      # 斜め 45 度方位のチルト : ADI 分離の誤差が出る条件で、分離しない広角
+      # (wideangle = 2) が厳密値 tan(20deg)/sqrt(2) に合うこと
+      - name: Smoke test — diagonally tilted beam (unsplit wide-angle)
+        run: |
+          mkdir -p /tmp/smoke-diag && cp "$GITHUB_WORKSPACE/data/sample/tilt_diagonal.ofd" /tmp/smoke-diag/
+          cd /tmp/smoke-diag
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out tilt_diagonal.ofd
+          grep -q "normal end" obpm.log
+          if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
+          python3 "$GITHUB_WORKSPACE/tools/check_diagonal_tilt.py" time_series_data.h5
+
+      # エバネッセント成分の減衰 (evdamp) : 高コントラスト細線のガウシアン励振が発散せず
+      # HE11 に落ち着くこと。Ey の電力比が厳密場 1.0549e-2 の ±5% (発散すると 0.36)
+      - name: Smoke test — evanescent damping (high-contrast Gaussian launch)
+        run: |
+          mkdir -p /tmp/smoke-evd && cp "$GITHUB_WORKSPACE/data/sample/nanowire_evdamp.ofd" /tmp/smoke-evd/
+          cd /tmp/smoke-evd
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out nanowire_evdamp.ofd
+          grep -q "normal end" obpm.log
+          awk '/Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f " (spurious growth?)"; exit 1 }
+               print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
+               END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
+
+      # 完全ベクトルのモード解析 : HE11 x2 / TE01 / TM01 / HE21 x2 の neff を厳密解と比較し
+      # (階段近似の誤差込みで ±5e-3)、モード 1 で励振した伝搬が形を保つこと (eta_1 > 0.999)
+      - name: Smoke test — full-vector mode analysis (HE11 / TE01 / TM01 / HE21)
+        run: |
+          mkdir -p /tmp/smoke-vmodes && cp "$GITHUB_WORKSPACE/data/sample/vector_modes.ofd" /tmp/smoke-vmodes/
+          cd /tmp/smoke-vmodes
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk 'BEGIN { split("1.316432 1.316432 1.152919 1.107857 1.098415 1.098415", ex, " ") }
+               /^mode [0-9]+ : neff/ { m = $2 + 0; e = $NF - ex[m]; if (e < 0) e = -e
+               if (e > 5e-3) { print "FAIL: vector mode " m " neff " $NF " vs " ex[m]; exit 1 } n++ }
+               /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
+               END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
+               print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+
+      # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期を neff からの理論値と比較 (±0.5%)
+      - name: Smoke test — full-vector mode beating (HE11 + TE01)
+        run: |
+          mkdir -p /tmp/smoke-vbeat && cp "$GITHUB_WORKSPACE/data/sample/vector_mode_beat.ofd" /tmp/smoke-vbeat/
+          cd /tmp/smoke-vbeat
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_mode_beat.ofd
+          grep -q "normal end" obpm.log
+          python3 "$GITHUB_WORKSPACE/tools/check_vector_mode_beat.py" time_series_data.h5 obpm.log
 
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
@@ -288,6 +375,11 @@ jobs:
                if (p < 155.0 || p > 157.5) { print "FAIL: output power " p " out of [155.0,157.5]"; exit 1 }
                print "symmetry OK: output power = " p; ok = 1 }
                END { if (!ok) { print "FAIL: output power line not found"; exit 1 } }' obpm.log
+
+      # CUDA 版 (.cu) を CPU 上で模擬実行し、CPU 版と数値を比較する。ランナーに GPU が無いため、
+      # build-cuda のコンパイル確認だけでは式や配線の誤りが分からない (Linux のみ)
+      - name: CUDA solver on CPU emulation (compare with obpm)
+        run: python3 tools/cuda_emu/run.py --work /tmp/cuda_emu
 
       - name: Upload binaries (artifact)
         uses: actions/upload-artifact@v4
@@ -444,6 +536,45 @@ jobs:
                print "GRIN mode OK: neff = " $NF; ok = 1 }
                END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
 
+      # 完全ベクトル BPM : 空気中のシリカ細線 (n = 1.45 / 1.0, a = 0.5um) を HE11 型モードで
+      # 励振する。判定 (期待値は data/sample/fullvec_nanowire.ofd と tests/test_fullvec.cpp):
+      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179163 (階段近似 +2.7e-3)。
+      #     ±4e-3。スカラー (LP01 = 1.2259) に退行すると 0.05 ずれて検出できる
+      #   - Ey 電力比 : 厳密場 1.0549e-2 に対し実測 1.0642e-2 (+0.9%)。±5%。
+      #     交差項が効かない (半ベクトルに退行) と 0 になる
+      #   - 電力保存 : モード励振なので output power / 入力 = 1 (±1e-3)
+      #   - 偏波角 90 度 : Ey が主成分になる (Ey 比 0.98936)
+      - name: Smoke test — full-vector BPM (HE11 of a silica nanowire)
+        run: |
+          mkdir -p /tmp/smoke-fv && cp "$GITHUB_WORKSPACE/data/sample/fullvec_nanowire.ofd" /tmp/smoke-fv/
+          cd /tmp/smoke-fv
+          sed 's/^polarization = full 0/polarization = full 90/' fullvec_nanowire.ofd > fv90.ofd
+          for c in fullvec_nanowire fv90; do
+            "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out $c.ofd
+            grep -q "normal end" obpm.log
+            mv time_series_data.h5 $c.h5
+            mv obpm.log $c.log
+          done
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; err = v - 1.176447; if (err < 0) err = -err
+               if (err > 4e-3) { print "FAIL: full-vector neff " v " vs HE11 1.176447"; exit 1 }
+               print "full-vector neff OK: " v " (HE11 1.176447)"; ok = 1 }
+               /output power/ { p = $(NF-1) + 0
+               if (p < 0.999 || p > 1.001) { print "FAIL: output power " p " != 1"; exit 1 } }
+               END { if (!ok) { print "FAIL: full-vector launch line not found"; exit 1 } }' fullvec_nanowire.log
+          python3 - <<'EOF'
+          import h5py, numpy as np
+          def eyfrac(name):
+              f = h5py.File(name + ".h5", "r")
+              ex = f["/field/Efinal_r"][()] + 1j * f["/field/Efinal_i"][()]
+              ey = f["/field/Efinal_y_r"][()] + 1j * f["/field/Efinal_y_i"][()]
+              return float(np.sum(abs(ey)**2) / np.sum(abs(ex)**2 + abs(ey)**2))
+          fr = eyfrac("fullvec_nanowire")
+          assert abs(fr / 1.0549e-2 - 1) < 0.05, f"Ey fraction {fr:.4e} vs exact 1.0549e-2"
+          f90 = eyfrac("fv90")
+          assert f90 > 0.98, f"polarization angle 90: Ey fraction {f90:.4f} (expected 0.989)"
+          print(f"full-vector OK: Ey fraction {fr:.4e} (exact 1.0549e-2, {100*(fr/1.0549e-2-1):+.1f}%), angle 90 -> {f90:.4f}")
+          EOF
+
       # 傾いたビームの横変位 (広角検証) : 重心 <x>(z) の傾きを直線フィットし、
       # 広角 (Pade(1,1)) は厳密値 tan(20deg)、近軸は sin(20deg) と比べる (±2.5%)。
       # このメッシュ (dx = 0.125um, dz = 0.25um) の実測は -1.41% / -1.27% で、
@@ -469,6 +600,54 @@ jobs:
               assert abs(err) < 0.025, f"{name}: slope {s:.5f} vs {label}(20deg) {ref:.5f} (err {err*100:.2f}%)"
               print(f"tilt {name} OK: slope {s:.5f} vs {label}(20deg) {ref:.5f} ({err*100:+.2f}%)")
           EOF
+
+      # 斜め 45 度方位のチルト : ADI 分離の誤差が出る条件で、分離しない広角
+      # (wideangle = 2) が厳密値 tan(20deg)/sqrt(2) に合うこと
+      - name: Smoke test — diagonally tilted beam (unsplit wide-angle)
+        run: |
+          mkdir -p /tmp/smoke-diag && cp "$GITHUB_WORKSPACE/data/sample/tilt_diagonal.ofd" /tmp/smoke-diag/
+          cd /tmp/smoke-diag
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out tilt_diagonal.ofd
+          grep -q "normal end" obpm.log
+          if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
+          python3 "$GITHUB_WORKSPACE/tools/check_diagonal_tilt.py" time_series_data.h5
+
+      # エバネッセント成分の減衰 (evdamp) : 高コントラスト細線のガウシアン励振が発散せず
+      # HE11 に落ち着くこと。Ey の電力比が厳密場 1.0549e-2 の ±5% (発散すると 0.36)
+      - name: Smoke test — evanescent damping (high-contrast Gaussian launch)
+        run: |
+          mkdir -p /tmp/smoke-evd && cp "$GITHUB_WORKSPACE/data/sample/nanowire_evdamp.ofd" /tmp/smoke-evd/
+          cd /tmp/smoke-evd
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out nanowire_evdamp.ofd
+          grep -q "normal end" obpm.log
+          awk '/Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f " (spurious growth?)"; exit 1 }
+               print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
+               END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
+
+      # 完全ベクトルのモード解析 : HE11 x2 / TE01 / TM01 / HE21 x2 の neff を厳密解と比較し
+      # (階段近似の誤差込みで ±5e-3)、モード 1 で励振した伝搬が形を保つこと (eta_1 > 0.999)
+      - name: Smoke test — full-vector mode analysis (HE11 / TE01 / TM01 / HE21)
+        run: |
+          mkdir -p /tmp/smoke-vmodes && cp "$GITHUB_WORKSPACE/data/sample/vector_modes.ofd" /tmp/smoke-vmodes/
+          cd /tmp/smoke-vmodes
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk 'BEGIN { split("1.316432 1.316432 1.152919 1.107857 1.098415 1.098415", ex, " ") }
+               /^mode [0-9]+ : neff/ { m = $2 + 0; e = $NF - ex[m]; if (e < 0) e = -e
+               if (e > 5e-3) { print "FAIL: vector mode " m " neff " $NF " vs " ex[m]; exit 1 } n++ }
+               /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
+               END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
+               print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+
+      # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期を neff からの理論値と比較 (±0.5%)
+      - name: Smoke test — full-vector mode beating (HE11 + TE01)
+        run: |
+          mkdir -p /tmp/smoke-vbeat && cp "$GITHUB_WORKSPACE/data/sample/vector_mode_beat.ofd" /tmp/smoke-vbeat/
+          cd /tmp/smoke-vbeat
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_mode_beat.ofd
+          grep -q "normal end" obpm.log
+          python3 "$GITHUB_WORKSPACE/tools/check_vector_mode_beat.py" time_series_data.h5 obpm.log
 
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
@@ -657,6 +836,50 @@ jobs:
                if (p > 0.1) { print "FAIL: output power " p " > 0.1 (PML not absorbing?)"; exit 1 }
                print "PML OK: output power = " p; ok = 1 }
                END { if (!ok) { print "FAIL: output power line not found"; exit 1 } }' obpm.log
+          # 斜め方向のチルト : 分離しない広角 (wideangle = 2)
+          mkdir -p ../smoke-diag && cd ../smoke-diag
+          cp ../data/sample/tilt_diagonal.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out tilt_diagonal.ofd
+          grep -q "normal end" obpm.log
+          if grep -q "did not converge" obpm.log; then echo "FAIL: not converged"; exit 1; fi
+          python ../tools/check_diagonal_tilt.py time_series_data.h5
+          # 完全ベクトル : HE11 の neff (±4e-3) と交差偏波 Ey の電力比 (厳密場 1.0549e-2, ±5%)
+          mkdir -p ../smoke-fv && cd ../smoke-fv
+          cp ../data/sample/fullvec_nanowire.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out fullvec_nanowire.ofd
+          grep -q "normal end" obpm.log
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.176447; if (e < 0) e = -e
+               if (e > 4e-3) { print "FAIL: full-vector neff " v; exit 1 } a = 1 }
+               /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
+               END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
+               print "full-vector OK: neff = " v ", Ey fraction = " f }' obpm.log
+          # エバネッセント成分の減衰 (evdamp) : ガウシアン励振が発散せず HE11 に落ち着くこと
+          mkdir -p ../smoke-evd && cd ../smoke-evd
+          cp ../data/sample/nanowire_evdamp.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out nanowire_evdamp.ofd
+          grep -q "normal end" obpm.log
+          awk '/Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f " (spurious growth?)"; exit 1 }
+               print "evdamp OK: Ey fraction = " f " (HE11 1.0549e-2)"; ok = 1 }
+               END { if (!ok) { print "FAIL: Ey fraction line not found"; exit 1 } }' obpm.log
+          # 完全ベクトルのモード解析 : 6 本の neff を厳密解と比較 (±5e-3)
+          mkdir -p ../smoke-vmodes && cd ../smoke-vmodes
+          cp ../data/sample/vector_modes.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out vector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk 'BEGIN { split("1.316432 1.316432 1.152919 1.107857 1.098415 1.098415", ex, " ") }
+               /^mode [0-9]+ : neff/ { m = $2 + 0; e = $NF - ex[m]; if (e < 0) e = -e
+               if (e > 5e-3) { print "FAIL: vector mode " m " neff " $NF " vs " ex[m]; exit 1 } n++ }
+               /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
+               END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
+               print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+          # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期 (±0.5%)
+          mkdir -p ../smoke-vbeat && cd ../smoke-vbeat
+          cp ../data/sample/vector_mode_beat.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out vector_mode_beat.ofd
+          grep -q "normal end" obpm.log
+          python ../tools/check_vector_mode_beat.py time_series_data.h5 obpm.log
           # テーパ/ツイスト (座標変換) : 合計回転角のログと断熱的な電力保存を判定する
           mkdir -p ../smoke-tt && cd ../smoke-tt
           cp ../data/sample/taper_twist.ofd .

@@ -1,0 +1,34 @@
+# OpenBPM sample : 完全ベクトルの高次モード励振とビート (launch = mode 0 2)
+#
+# 空気中のシリカ細線 (n = 1.45, 半径 a = 0.8um, 波長 1.55um) を HE11 (x 偏波) と TE01 の
+# 1 : 1 の重ね合わせで励振する。polarization = full では launch = mode の番号は
+# 完全ベクトルのモードの neff 降順 (0, 1 = HE11 の x / y 偏波, 2 = TE01, 3 = TM01, ...)。
+#
+# 期待される物理挙動 :
+#   HE11 の Ex は y について偶、TE01 の Ex は奇なので、ビーム中心 y (/trace/centroid_y) が
+#   ビートの余弦で振動する。近軸 BPM の伝搬定数は k0 (neff^2 - n0^2)/(2 n0) なので、周期は
+#     L = 2 n0 λ / (neff_HE11^2 - neff_TE01^2) = 9.637um  (neff は launch のログの値)
+#   円形コアの厳密な neff (1.316432, 1.152919) では 9.520um で、差は階段近似による。
+#   電力は厳密には保存しない (ベクトルのモードは互いに直交しないため、わずかに振動する)。
+OpenBPM 2 2
+title = beating of HE11 and TE01 (full-vector)
+
+xmesh = -2e-6 80 2e-6
+ymesh = -2e-6 80 2e-6
+zmesh = 0 250 25e-6
+
+material = 1 1.0 0 1 0
+material = 1 2.1025 0 1 0
+geometry = 2 1 -2e-6 2e-6 -2e-6 2e-6 0 25e-6
+geometry = 3 13 -0.8e-6 0.8e-6 -0.8e-6 0.8e-6 0 25e-6
+
+feed = Z 0 0 0 1 0 0
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+refindex = 1.24
+polarization = full
+launch = mode 0 2
+
+end

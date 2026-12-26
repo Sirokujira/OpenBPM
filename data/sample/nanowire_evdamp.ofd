@@ -1,0 +1,37 @@
+# OpenBPM sample : 高コントラスト構造のガウシアン励振 — エバネッセント成分の減衰 (evdamp)
+#
+# 空気中のシリカ細線 (n = 1.45, 半径 0.5um) をガウシアンで励振する完全ベクトル BPM。
+#
+# 期待される物理 (検証ポイント):
+#   半ベクトル / 完全ベクトルの伝搬演算子は自己共役ではなく、高コントラストの 2D 構造では
+#   エバネッセント領域 (beta^2 < 0) に複素固有値を持つ。本来は z 方向に減衰する成分だが、
+#   近軸 BPM は振幅 1 のまま運ぶため、わずかな虚部が成長モードとして現れる。
+#     evdamp なし (行を削除) : 電力が 60um で約 240 倍に発散する (Ey の電力比 0.36)
+#     evdamp = 0.1           : 成長せず、界は HE11 モードに落ち着く。出口の Ey の電力比は
+#                              1.067e-2 (HE11 の厳密場 1.055e-2, +1.1%)
+#   減衰は成分 X = (beta^2 - k0^2 n0^2)/(k0 n0)^2 の 2 乗に比例し、refindex を neff
+#   (1.18) の近くに取れば導波モードはほとんど減らない。
+OpenBPM 2 2
+title = silica nanowire, Gaussian launch with evanescent damping
+
+xmesh = -2e-6 40 2e-6
+ymesh = -2e-6 40 2e-6
+zmesh = 0 600 60e-6
+
+material = 1 1.0 0 1 0
+material = 1 2.1025 0 1 0
+geometry = 2 1 -2e-6 2e-6 -2e-6 2e-6 0 60e-6
+geometry = 3 13 -0.5e-6 0.5e-6 -0.5e-6 0.5e-6 0 60e-6
+
+feed = Z 0 0 0 1 0 0
+beam = 0.5e-6
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+refindex = 1.18
+polarization = full 0
+# evdamp = <beta> : エバネッセント成分の減衰係数 (無次元)
+evdamp = 0.1
+
+end

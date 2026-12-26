@@ -1,0 +1,49 @@
+# OpenBPM sample : 完全ベクトル BPM — 空気中のシリカ細線 (高コントラスト・ナノワイヤ)
+#
+#   - コア   : 半径 a = 0.5um, n_core = 1.45 (epsr = 2.1025)
+#   - クラッド: 空気 n = 1.0
+#   - 波長   : 1.55um, V = k0*a*sqrt(n1^2 - n2^2) = 2.13 (シングルモード)
+#
+# polarization = full : Ex と Ey を交差項 Pxy / Pyx で結合して伝搬する完全ベクトル BPM。
+# launch = mode 0 と併用すると、完全ベクトルの基本モード (HE11 型、x 偏波) で励振する。
+#
+# 期待される物理 (検証ポイント):
+#   1. 実効屈折率 : ベクトル厳密解 HE11 = 1.176447 (Snyder & Love の固有値方程式)。
+#      スカラー (LP01 = 1.225891) とは 0.049 離れており、これが高コントラストの
+#      「偏波補正」。ログの "launch : full-vector fundamental mode, neff = ..." は
+#      1.179163 (dx = a/10 の階段近似による +2.7e-3。格子を細かくすると 1 次収束する:
+#      tools/check_fullvector_he11.py)。括弧内のスカラーのモードは 1.227135
+#   2. 交差偏波 : HE11 (x 偏波) は sin(2 phi) 型の Ey を持ち、電力比の厳密値は 1.055e-2。
+#      ログの "full-vector : Ey power fraction at z_end" は 1.064e-2 (+0.9%)。
+#      半ベクトル (polarization = x) では 0 になる量
+#   3. モード励振なので形が保たれ、電力が保存される (output power / 入力 = 1.000)
+#
+# 注意 (既知の制約, docs/implementation-checklist.md 第 24 回):
+#   このような空気クラッド級の高コントラスト 2D 構造では、ガウシアン励振や広角
+#   (wideangle = 1) で偽の成長モードが現れる (半ベクトルと共通の性質)。
+#   ガウシアン励振では evdamp を併用すること (nanowire_evdamp.ofd, 第 27 回)
+OpenBPM 2 2
+title = full-vector BPM : silica nanowire in air (HE11)
+
+xmesh = -2e-6 80 2e-6
+ymesh = -2e-6 80 2e-6
+zmesh = 0 200 20e-6
+
+# 空気 (n = 1.0) と シリカ (n = 1.45)
+material = 1 1.0 0 1 0
+material = 1 2.1025 0 1 0
+geometry = 2 1 -2e-6 2e-6 -2e-6 2e-6 0 20e-6
+geometry = 3 13 -0.5e-6 0.5e-6 -0.5e-6 0.5e-6 0 20e-6
+
+feed = Z 0 0 0 1 0 0
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+# 参照屈折率を neff の近くに取る (近軸の位相誤差を小さくする)
+refindex = 1.18
+# polarization = full [<偏波角 [deg]>] : 完全ベクトル (0 = x 偏波)
+polarization = full 0
+launch = mode 0
+
+end
