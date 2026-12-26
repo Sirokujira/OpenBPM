@@ -106,6 +106,9 @@ obpm_post の入力) + `activation_curve.csv` / `spectrum.csv` (掃引指定時)
   実行ごとに変わり結果が再現しない。集約もスレッド番号順に固定している。
 - **並列 HDF5 は mpi.h を要求**: `WITH_MPI=ON` 時は CMake が `HDF5::HDF5` に
   `MPI::MPI_C` を伝播させる。壊すと obpm/obpm_post のビルドが落ちる。
+- **MPI 版 (FDTD) の出力は分割に依らない**: HDF5 は全ランクの集団書き込み、`obpm.out` は `comm_near3d` で
+  rank 0 に集める。各セルは担当ランクだけが 1 回書く (袖の値で隣を上書きしない)。変更後は
+  `python3 tools/check_mpi_ranks.py --bin <obpm_mpi>` で 1 ランクとの一致を確認する (CI の build-mpi でも実行)。
 - **CI 全ジョブが数秒で failure ならコードではない**: private リポジトリの
   Actions 無料枠枯渇 (`runner_id: 0`・ログ 404 が症状)。`Ping` ワークフローの
   手動実行で切り分け可能。

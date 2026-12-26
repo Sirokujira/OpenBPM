@@ -479,10 +479,13 @@ void solve(int io, double *tdft, FILE *fp)
                         for (int gk = w_k0; gk <= w_k1; gk++) {
                             const int64_t nn = ((int64_t)gi * Ni) + ((int64_t)gj * Nj)
                                              + ((int64_t)gk * Nk) + N0;
+                            /* 積は double で計算する (float 同士の積は double で厳密に表せる)。
+                               float のままだと FMA のある CPU で「どちらの積を融合するか」が
+                               ループの長さ (= 分割) で変わり、最終桁が分割に依存する。 */
                             const double v[3] = {
-                            cEx_r[n0 + nn] * cHy_r[n0 + nn] - cEy_r[n0 + nn] * cHx_r[n0 + nn],
-                            cEy_r[n0 + nn] * cHz_r[n0 + nn] - cEz_r[n0 + nn] * cHy_r[n0 + nn],
-                            cEz_r[n0 + nn] * cHx_r[n0 + nn] - cEx_r[n0 + nn] * cHz_r[n0 + nn]
+                            (double)cEx_r[n0 + nn] * cHy_r[n0 + nn] - (double)cEy_r[n0 + nn] * cHx_r[n0 + nn],
+                            (double)cEy_r[n0 + nn] * cHz_r[n0 + nn] - (double)cEz_r[n0 + nn] * cHy_r[n0 + nn],
+                            (double)cEz_r[n0 + nn] * cHx_r[n0 + nn] - (double)cEx_r[n0 + nn] * cHz_r[n0 + nn]
                             };
                             for (int c = 0; c < 3; c++) buf[q++] = v[c];
                         }
