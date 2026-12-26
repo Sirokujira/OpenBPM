@@ -282,13 +282,15 @@ int wabpm_fv_find_mode(const wabpm_params *W, const cplx *n2, int pol_in,
 	Wpol.dz = a_grid * 4 * Wsel.k0 * Wsel.n0;
 	const int usePolish = (a_grid < a_sel);
 
-	// 初期値 : 領域中心のガウシアン (指定偏波のみ)
-	const double wx = 0.25 * Nx * W->dx;
-	const double wy = 0.25 * Ny * W->dy;
+	// 初期値 : 構造中心 (対称境界では鏡像面) のガウシアン (指定偏波のみ)
+	const double wx = (W->symx ? 0.5 : 0.25) * Nx * W->dx;
+	const double wy = (W->symy ? 0.5 : 0.25) * Ny * W->dy;
+	const double cx = W->symx ? -0.5 : (Nx - 1) / 2.0;
+	const double cy = W->symy ? -0.5 : (Ny - 1) / 2.0;
 	for (long iy = 0; iy < Ny; iy++) {
 		for (long ix = 0; ix < Nx; ix++) {
-			const double x = W->dx * (ix - (Nx - 1) / 2.0);
-			const double y = W->dy * (iy - (Ny - 1) / 2.0);
+			const double x = W->dx * (ix - cx);
+			const double y = W->dy * (iy - cy);
 			const double g = std::exp(-(x * x) / (wx * wx) - (y * y) / (wy * wy));
 			Ex[ix + iy * Nx] = (pol_in == 2) ? 0.0 : g;
 			Ey[ix + iy * Nx] = (pol_in == 2) ? g : 0.0;

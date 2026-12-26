@@ -636,6 +636,71 @@ int main(void)
         }
         std::snprintf(det, sizeof(det), "max residual %.1e, HE11 splitting %.1e", maxres, ne[0] - ne[1]);
         check_true("vector modes are eigenfunctions of P", (maxres < 1e-8) && (std::fabs(ne[0] - ne[1]) < 1e-9), det);
+
+        // --- 12. 対称境界 : 1/4 領域の結果が全領域と一致する ---
+        // Ex と Ey は鏡像面について逆のパリティを持つ。symx / symy は Ex のパリティ
+        const int H = M / 2;
+        const size_t HH = (size_t)H * H;
+        std::vector<cplx> h2(HH);
+        for (size_t i = 0; i < HH; i++) h2[i] = m2[(H + i % H) + (H + i / H) * M];
+        // (a) 伝搬 1 ステップ。離散式が同じなので差は丸め (反復法では打ち切り 1e-10) だけになる
+        static const struct { int wa; double damp, tol; const char *name; } eng[4] = {
+            {0, 0, 1e-12, "paraxial"}, {0, 0.1, 1e-11, "evdamp"}, {1, 0, 1e-12, "wideangle 1"}, {2, 0.1, 1e-8, "wideangle 2"}};
+        for (int e = 0; e < 4; e++) {
+            double maxd = 0;
+            for (int c = 0; c < 4; c++) {
+                const int px = (c & 1) ? -1 : 1, py = (c & 2) ? -1 : 1;   // Ex のパリティ
+                wabpm_params F, G;
+                setup(&F, M, d, k0, 1.2);
+                F.dz = 0.1e-6;
+                F.wideangle = eng[e].wa;
+                F.damp = eng[e].damp;
+                G = F;
+                G.Nx = G.Ny = H;
+                G.symx = (px > 0) ? 1 : 2;
+                G.symy = (py > 0) ? 1 : 2;
+                std::vector<cplx> Fx(MM), Fy(MM), Gx(HH), Gy(HH);
+                for (size_t i = 0; i < MM; i++) {
+                    const double x = coord((int)(i % M), M, d) / f3.a, y = coord((int)(i / M), M, d) / f3.a;
+                    const double ax = std::fabs(x), ay = std::fabs(y), g = std::exp(-(x * x) - (y * y));
+                    const double sx = (x < 0) ? -1 : 1, sy = (y < 0) ? -1 : 1;
+                    Fx[i] = g * cplx(1 + ax * ay, ay) * ((px < 0) ? sx : 1.0) * ((py < 0) ? sy : 1.0);
+                    Fy[i] = g * cplx(ax, 0.5 - ay) * ((px < 0) ? 1.0 : sx) * ((py < 0) ? 1.0 : sy);
+                }
+                for (size_t i = 0; i < HH; i++) {
+                    const size_t k = (H + i % H) + (H + i / H) * M;
+                    Gx[i] = Fx[k];
+                    Gy[i] = Fy[k];
+                }
+                wabpm_fv_step(&F, &Fx[0], &Fy[0], &m2[0]);
+                wabpm_fv_step(&G, &Gx[0], &Gy[0], &h2[0]);
+                for (size_t i = 0; i < HH; i++) {
+                    const size_t k = (H + i % H) + (H + i / H) * M;
+                    maxd = std::max(maxd, std::max(std::abs(Gx[i] - Fx[k]), std::abs(Gy[i] - Fy[k])));
+                }
+            }
+            std::snprintf(det, sizeof(det), "max |quarter - full| = %.1e (4 parities, tol %.0e)", maxd, eng[e].tol);
+            check_true(std::string("symmetry step : ") + eng[e].name, maxd < eng[e].tol, det);
+        }
+        // (b) モード : 6 本がパリティの組に分かれる。TE01 (E_phi だけ) は Ex ~ sin(phi) で (偶, 奇)、
+        //     TM01 (Er だけ) は Ex ~ cos(phi) で (奇, 偶)。neff は全領域の値と一致する
+        //     (HE21 の 2 本は正方格子では縮退が解け、片方ずつ TM01 / TE01 と同じ組に入る)
+        static const int cls[4][5] = {{1, 1, 1, 0, -1}, {2, 2, 1, 1, -1}, {1, 2, 2, 2, 5}, {2, 1, 2, 3, 4}};
+        static const char *const cname[4] = {"(HE11x)", "(HE11y)", "(TE01, HE21)", "(TM01, HE21)"};
+        for (int c = 0; (c < 4) && (nf == 6); c++) {
+            wabpm_params G = Q;
+            G.Nx = G.Ny = H;
+            G.symx = cls[c][0];
+            G.symy = cls[c][1];
+            double hn[4] = {0};
+            std::vector<cplx> hm(HH * 2 * 4);
+            const int nh = wabpm_fv_find_modes(&G, &h2[0], 4, 500, 1e-9, &hm[0], hn);
+            double err = 0;
+            for (int j = 0; (j < nh) && (j < cls[c][2]); j++) err = std::max(err, std::fabs(hn[j] - ne[cls[c][3 + j]]));
+            std::snprintf(det, sizeof(det), "found %d (expected %d), neff %.6f %.6f, max diff to full %.1e",
+                          nh, cls[c][2], hn[0], hn[1], err);
+            check_true(std::string("symmetry modes ") + cname[c], (nh == cls[c][2]) && (err < 1e-8), det);
+        }
     }
 
     std::printf("\n%s : %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);

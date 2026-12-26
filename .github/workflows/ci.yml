@@ -317,6 +317,20 @@ jobs:
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
 
+      # 完全ベクトル + 対称境界 : 1/4 領域の neff が全領域の値と一致し、Ey の電力比が厳密値の ±5% 以内
+      - name: Smoke test — full-vector BPM with symmetry (quarter domain)
+        run: |
+          mkdir -p /tmp/smoke-fvsym && cp "$GITHUB_WORKSPACE/data/sample/fullvec_symmetry.ofd" /tmp/smoke-fvsym/
+          cd /tmp/smoke-fvsym
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out fullvec_symmetry.ofd
+          grep -q "normal end" obpm.log
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179163; if (e < 0) e = -e
+               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179163"; exit 1 } a = 1 }
+               /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
+               END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
+               print "full-vector symmetry OK: neff = " v ", Ey fraction = " f }' obpm.log
+
       # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期を neff からの理論値と比較 (±0.5%)
       - name: Smoke test — full-vector mode beating (HE11 + TE01)
         run: |
@@ -640,6 +654,20 @@ jobs:
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
 
+      # 完全ベクトル + 対称境界 : 1/4 領域の neff が全領域の値と一致し、Ey の電力比が厳密値の ±5% 以内
+      - name: Smoke test — full-vector BPM with symmetry (quarter domain)
+        run: |
+          mkdir -p /tmp/smoke-fvsym && cp "$GITHUB_WORKSPACE/data/sample/fullvec_symmetry.ofd" /tmp/smoke-fvsym/
+          cd /tmp/smoke-fvsym
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out fullvec_symmetry.ofd
+          grep -q "normal end" obpm.log
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179163; if (e < 0) e = -e
+               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179163"; exit 1 } a = 1 }
+               /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
+               END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
+               print "full-vector symmetry OK: neff = " v ", Ey fraction = " f }' obpm.log
+
       # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期を neff からの理論値と比較 (±0.5%)
       - name: Smoke test — full-vector mode beating (HE11 + TE01)
         run: |
@@ -874,6 +902,17 @@ jobs:
                /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+          # 完全ベクトル + 対称境界 : 1/4 領域の neff が全領域の値と一致し、Ey の電力比が ±5% 以内
+          mkdir -p ../smoke-fvsym && cd ../smoke-fvsym
+          cp ../data/sample/fullvec_symmetry.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out fullvec_symmetry.ofd
+          grep -q "normal end" obpm.log
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179163; if (e < 0) e = -e
+               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179163"; exit 1 } a = 1 }
+               /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
+               if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
+               END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
+               print "full-vector symmetry OK: neff = " v ", Ey fraction = " f }' obpm.log
           # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期 (±0.5%)
           mkdir -p ../smoke-vbeat && cd ../smoke-vbeat
           cp ../data/sample/vector_mode_beat.ofd .

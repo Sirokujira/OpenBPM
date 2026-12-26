@@ -86,6 +86,8 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 	wabpm_params Qx = Q, Qy = Q;
 	Qx.pol = 1;
 	Qy.pol = 2;
+	Qy.symx = wabpm_flip_sym(W->symx);   // Ey は Ex と逆のパリティ
+	Qy.symy = wabpm_flip_sym(W->symy);
 
 	std::vector<cplx> ex((size_t)N), ey((size_t)N), px((size_t)N), py((size_t)N);
 	auto load = [&](const Mat &X, long j) {
@@ -117,12 +119,14 @@ int wabpm_fv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 	const long mmax = std::min(std::max(6 * nb, (long)48), 2 * N);
 	Mat T(2 * N, 20);
 	{
-		const double wx = 0.2 * Nx * W->dx, wy = 0.2 * Ny * W->dy;
+		// 対称境界では鏡像面 (始端) が構造の中心
+		const double wx = (W->symx ? 0.4 : 0.2) * Nx * W->dx, wy = (W->symy ? 0.4 : 0.2) * Ny * W->dy;
+		const double cx = W->symx ? -0.5 : (Nx - 1) / 2.0, cy = W->symy ? -0.5 : (Ny - 1) / 2.0;
 		static const int pq[10][2] = {{0,0},{1,0},{0,1},{1,1},{2,0},{0,2},{2,1},{1,2},{3,0},{0,3}};
 		T.setZero();
 		for (long i = 0; i < N; i++) {
-			const double x = W->dx * ((i % Nx) - (Nx - 1) / 2.0) / wx;
-			const double y = W->dy * ((i / Nx) - (Ny - 1) / 2.0) / wy;
+			const double x = W->dx * ((i % Nx) - cx) / wx;
+			const double y = W->dy * ((i / Nx) - cy) / wy;
 			const double g = std::exp(-(x * x) - (y * y));
 			for (int k = 0; k < 10; k++) {
 				const double v = g * std::pow(x, pq[k][0]) * std::pow(y, pq[k][1]);

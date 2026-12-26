@@ -858,10 +858,10 @@ int input_data(FILE *fp)
 		fitgeometry();
 	}
 
-	// 完全ベクトル BPM は対称境界と併用できない (Ex と Ey で鏡像のパリティが逆になり、
-	// 交差項の 4 隅の点も鏡像側を必要とするため。bpm/wabpm.cpp 参照)
-	if ((BPM.pol == 3) && (BPM.symx || BPM.symy)) {
-		printf("*** invalid polarization data : 'polarization = full' cannot be combined with 'symmetry'\n");
+	// 完全ベクトル BPM の対称境界では Ex と Ey が逆のパリティになる (bpm/wabpm.cpp 参照) ので、
+	// 両成分を含む斜めの偏波は半領域で表せない。偏波角は 0 / 90 度 (の整数倍) だけを許す
+	if ((BPM.pol == 3) && (BPM.symx || BPM.symy) && (fabs(remainder(BPM.polAngle, 90)) > 1e-9)) {
+		printf("*** invalid polarization data : 'polarization = full <angle>' with 'symmetry' requires an angle of 0 or 90\n");
 		return 1;
 	}
 

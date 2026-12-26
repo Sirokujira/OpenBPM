@@ -84,6 +84,15 @@ static inline void stencil(int pol_dir, const cplx *n2, long i, long stride, lon
 	}
 }
 
+// 完全ベクトルの Ey 用パラメータ : 対称境界のパリティだけが Ex と逆になる
+static wabpm_params ey_params(const wabpm_params *W)
+{
+	wabpm_params Wy = *W;
+	Wy.symx = wabpm_flip_sym(W->symx);
+	Wy.symy = wabpm_flip_sym(W->symy);
+	return Wy;
+}
+
 // ADI の陽的部分 : E = (1 + dm*Px)(1 + dm*Py) E (T は Nx*Ny の作業領域)
 //   polx / poly : x / y 方向の 2 階微分に Stern 差分を使うか
 static void adi_explicit(const wabpm_params *W, int polx, int poly,
@@ -372,8 +381,9 @@ void wabpm_apply_P(const wabpm_params *W, const cplx *E, const cplx *n2, cplx *o
 // 交差項は屈折率が x, y 両方向に変化する所 (コアの角・円周) にしか無く小さいため
 // 反復は数回で収束する。
 //
-// 制約 (呼び出し側で弾く): 対称境界 (symx/symy) は未対応 (Ex と Ey で鏡像の
-// パリティが逆になるため)。PML の伸長係数は対角ブロックにのみ掛ける
+// 対称境界 (symx/symy) は Ex のパリティで、Ey は逆のパリティになる (Pxy, Pyx が
+// ∂x∂y 型のため)。交差項の隅の点が鏡像側に出たら、折り返した点の値に符号を掛ける。
+// PML の伸長係数は対角ブロックにのみ掛ける
 // (交差項は n が一様な PML 層内では 0)。重みは n^2 の実部を使う (Stern と同じ)。
 // ===================================================================
 
@@ -384,6 +394,8 @@ static void apply_cross(const wabpm_params *W, const cplx *n2,
 	const long Nx = W->Nx;
 	const long Ny = W->Ny;
 	const double s = 1.0 / (4 * W->dx * W->dy);
+	const double sgnx = (W->symx == 2) ? -1.0 : 1.0;   // Ex のパリティ (Ey は逆符号)
+	const double sgny = (W->symy == 2) ? -1.0 : 1.0;
 
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -393,18 +405,22 @@ static void apply_cross(const wabpm_params *W, const cplx *n2,
 			const long i = ix + iy * Nx;
 			cplx ax = 0, ay = 0;
 			for (int sx = -1; sx <= 1; sx += 2) {
-				const long jx = ix + sx;
+				long jx = ix + sx;
+				double mx = 1, my0 = 1;      // 鏡像点での Ex / Ey の符号
+				if ((jx < 0) && W->symx) { jx = 0; mx = sgnx; my0 = -sgnx; }
 				if ((jx < 0) || (jx >= Nx)) continue;
 				for (int sy = -1; sy <= 1; sy += 2) {
-					const long jy = iy + sy;
+					long jy = iy + sy;
+					double gx = mx, gy = my0;
+					if ((jy < 0) && W->symy) { jy = 0; gx *= sgny; gy *= -sgny; }
 					if ((jy < 0) || (jy >= Ny)) continue;
 					const long   k   = jx + jy * Nx;           // 隅の点
 					const double nk  = n2[k].real();
 					const double wxy = nk / n2[jx + iy * Nx].real() - 1.0;  // /n²_{i+sx,j}
 					const double wyx = nk / n2[ix + jy * Nx].real() - 1.0;  // /n²_{i,j+sy}
 					const double sg  = (double)(sx * sy);
-					ax += (sg * wxy) * Ey[k];
-					ay += (sg * wyx) * Ex[k];
+					ax += (sg * gy * wxy) * Ey[k];
+					ay += (sg * gx * wyx) * Ex[k];
 				}
 			}
 			cx[i] = ax * s;
@@ -428,6 +444,7 @@ static int has_cross(const wabpm_params *W, const cplx *n2)
 
 static int fv_adi(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cplx dp, cplx dm)
 {
+	const wabpm_params Wy = ey_params(W);
 	const size_t N = (size_t)W->Nx * W->Ny;
 	cplx *T  = new cplx[N];
 	cplx *Rx = new cplx[N];
@@ -437,13 +454,13 @@ static int fv_adi(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cpl
 	for (size_t i = 0; i < N; i++) { Rx[i] = Ex[i]; Ry[i] = Ey[i]; }
 	if (dm != cplx(0.0, 0.0)) {
 		adi_explicit(W, 1, 0, Rx, n2, dm, T);
-		adi_explicit(W, 0, 1, Ry, n2, dm, T);
+		adi_explicit(&Wy, 0, 1, Ry, n2, dm, T);
 	}
 
 	if (!has_cross(W, n2)) {
 		// 交差項なし : Ex は Pxx, Ey は Pyy の半ベクトル伝搬そのもの
 		adi_implicit(W, 1, 0, Rx, n2, dp);
-		adi_implicit(W, 0, 1, Ry, n2, dp);
+		adi_implicit(&Wy, 0, 1, Ry, n2, dp);
 		for (size_t i = 0; i < N; i++) { Ex[i] = Rx[i]; Ey[i] = Ry[i]; }
 		delete[] T; delete[] Rx; delete[] Ry;
 		return 1;
@@ -471,7 +488,7 @@ static int fv_adi(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cpl
 			Nyf[i] = Ry[i] - dp * cy[i];
 		}
 		adi_implicit(W, 1, 0, Nxf, n2, dp);
-		adi_implicit(W, 0, 1, Nyf, n2, dp);
+		adi_implicit(&Wy, 0, 1, Nyf, n2, dp);
 		double dif = 0, nrm = 0;
 		for (size_t i = 0; i < N; i++) {
 			dif += std::norm(Nxf[i] - Ex[i]) + std::norm(Nyf[i] - Ey[i]);
@@ -501,6 +518,7 @@ int wabpm_fv_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2)
 // を不動点反復で解く (初期値 F = 0)。戻り値は反復回数 (収束しなければ負)
 static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cplx dp, cplx dm)
 {
+	const wabpm_params Wy = ey_params(W);
 	const long N = (long)W->Nx * W->Ny;
 	const int  maxit = 50;
 	const double tol2 = 1e-24;   // 電界に対する相対変化 1e-12 (fv_adi と同じ)
@@ -523,7 +541,7 @@ static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *
 			Gy[i] = Ry[i] - dp * cy[i];
 		}
 		adi_implicit(W, 1, 0, Gx, n2, dp);
-		adi_implicit(W, 0, 1, Gy, n2, dp);
+		adi_implicit(&Wy, 0, 1, Gy, n2, dp);
 		double dif = 0;
 		for (long i = 0; i < N; i++) {
 			dif += std::norm(Gx[i] - Fx[i]) + std::norm(Gy[i] - Fy[i]);
@@ -549,11 +567,12 @@ int wabpm_fv_imagdist_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx
 void wabpm_fv_apply_P(const wabpm_params *W, const cplx *Ex, const cplx *Ey,
                       const cplx *n2, cplx *outx, cplx *outy)
 {
+	const wabpm_params Wy = ey_params(W);
 	const size_t N = (size_t)W->Nx * W->Ny;
 	cplx *cx = new cplx[N];
 	cplx *cy = new cplx[N];
 	apply_diag(W, 1, 0, Ex, n2, outx);
-	apply_diag(W, 0, 1, Ey, n2, outy);
+	apply_diag(&Wy, 0, 1, Ey, n2, outy);
 	apply_cross(W, n2, Ex, Ey, cx, cy);
 	for (size_t i = 0; i < N; i++) {
 		outx[i] += cx[i];
@@ -617,8 +636,9 @@ static void precond(const wabpm_params *W, int fv, const cplx *n2, cplx dp,
 	const long M = fv ? (2 * N) : N;
 	for (long i = 0; i < M; i++) out[i] = v[i];
 	if (fv) {
+		const wabpm_params Wy = ey_params(W);
 		adi_implicit(W, 1, 0, out,     n2, dp);
-		adi_implicit(W, 0, 1, out + N, n2, dp);
+		adi_implicit(&Wy, 0, 1, out + N, n2, dp);
 	}
 	else {
 		adi_implicit(W, (W->pol == 1), (W->pol == 2), out, n2, dp);
@@ -647,10 +667,11 @@ static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
 
 	// 初期推定 : 従来の ADI 1 ステップ
 	if (fv) {
+		const wabpm_params Wy = ey_params(W);
 		adi_explicit(W, 1, 0, x,     n2, dm, t);
-		adi_explicit(W, 0, 1, x + N, n2, dm, t);
+		adi_explicit(&Wy, 0, 1, x + N, n2, dm, t);
 		adi_implicit(W, 1, 0, x,     n2, dp);
-		adi_implicit(W, 0, 1, x + N, n2, dp);
+		adi_implicit(&Wy, 0, 1, x + N, n2, dp);
 	}
 	else {
 		adi_step(W, x, n2, dp, dm);
