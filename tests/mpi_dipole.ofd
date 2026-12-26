@@ -1,0 +1,18 @@
+OpenBPM 2 2
+title = dipole near a dielectric block (FDTD, MPI check)
+# tools/check_mpi_ranks.py 用の入力。obpm_mpi は FDTD ソルバーなので、
+# BPM の全サンプルを実行する CI の対象 (data/) には置かない
+xmesh = -50e-3 21 50e-3
+ymesh = -45e-3 18 45e-3
+zmesh = -75e-3 30 75e-3
+material = 1 2.2 0.01 1 0
+geometry = 1 1 0 0 0 0 -25e-3 25e-3
+geometry = 2 1 10e-3 30e-3 -20e-3 20e-3 -20e-3 20e-3
+feed = Z 0 0 0 1 0 50
+point = Z 25e-3 20e-3 0
+point = Z -30e-3 -20e-3 10e-3
+frequency1 = 2e9 3e9 10
+frequency2 = 2.5e9 3e9 1
+solver = 200 100 1e-5
+abc = 0
+end

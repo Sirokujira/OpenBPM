@@ -555,268 +555,97 @@ void comm_point(void)
 }
 
 
+#ifdef _MPI
+// 自ランクが担当するセルの範囲 (グローバル添字, 両端含む) と局所配列の添字パラメータ。
+// 内部のランクは自分のコア [iMin, iMax-1] だけ、領域端のランクは袖 (Mur / PML) まで広げる。
+// 全ランクで全体配列をちょうど 1 回ずつ覆う (mpi/solve.c の HDF5 出力と同じ分担)。
+static void near3d_index(int idx[11])
+{
+	const int l = (iABC == 0) ? 1 : (iABC == 1) ? cPML.l : 0;
+	idx[0]  = (Ipx == 0)       ? (0  - l) : iMin;
+	idx[1]  = (Ipx == Npx - 1) ? (Nx + l) : (iMax - 1);
+	idx[2]  = (Ipy == 0)       ? (0  - l) : jMin;
+	idx[3]  = (Ipy == Npy - 1) ? (Ny + l) : (jMax - 1);
+	idx[4]  = (Ipz == 0)       ? (0  - l) : kMin;
+	idx[5]  = (Ipz == Npz - 1) ? (Nz + l) : (kMax - 1);
+	idx[6]  = (int)Ni;
+	idx[7]  = (int)Nj;
+	idx[8]  = (int)Nk;
+	idx[9]  = (int)N0;
+	idx[10] = (int)NN;
+}
+
+// 担当範囲を局所配列 src から全体配列 dst へコピーする (Ni, Nj, Nk, N0 は全体側の値)
+static void near3d_copy(const int idx[11], const float *src, float *dst)
+{
+	for (int i = idx[0]; i <= idx[1]; i++) {
+	for (int j = idx[2]; j <= idx[3]; j++) {
+	for (int k = idx[4]; k <= idx[5]; k++) {
+		const int64_t l_n = ((int64_t)idx[6] * i) + ((int64_t)idx[7] * j) + ((int64_t)idx[8] * k) + idx[9];
+		dst[NA(i, j, k)] = src[l_n];
+	}
+	}
+	}
+}
+#endif
+
+
 // send near3d data to root process
+//
+// 1 つのセルを複数のランクが書いてはいけない。袖の H は隣のランクが計算しておらず 0 のことが
+// あり、後から届いたランクが正しい値を上書きする (2x2x2 分割で領域内部の H が 0 になった)。
 void comm_near3d(void)
 {
 #ifdef _MPI
 	const int tag = 0;
-	MPI_Status status;
-	int isend[11], irecv[11];
-	size_t size;
-	int64_t g_n, l_n;
-	//printf("%d %d %zd\n", commSize, commRank, NN); fflush(stdout);
+	int idx[11];
 
 	if ((NN <= 0) || (NFreq2 <= 0)) return;
 
-	// root : self copy to global array
+	near3d_index(idx);
+
+	const int64_t l_NN = NN;
+	float *local[12] = {cEx_r, cEx_i, cEy_r, cEy_i, cEz_r, cEz_i,
+	                    cHx_r, cHx_i, cHy_r, cHy_i, cHz_r, cHz_i};
+
+	// root
 	if (commRank == 0) {
-		// save local index
-		const int imin = iMin;
-		const int imax = iMax;
-		const int jmin = jMin;
-		const int jmax = jMax;
-		const int kmin = kMin;
-		const int kmax = kMax;
-		const int64_t ni = Ni;
-		const int64_t nj = Nj;
-		const int64_t nk = Nk;
-		const int64_t n0 = N0;
-		const int64_t nn = NN;
+		float **global[12] = {&g_cEx_r, &g_cEx_i, &g_cEy_r, &g_cEy_i, &g_cEz_r, &g_cEz_i,
+		                      &g_cHx_r, &g_cHx_i, &g_cHy_r, &g_cHy_i, &g_cHz_r, &g_cHz_i};
 
 		// new global index (Ni, Nj, Nk, N0, NN)
 		setupSize(1, 1, 1, 0);
 
-		// alloc global array
-		size = NN * NFreq2 * sizeof(float);
-		g_cEx_r = (float *)malloc(size);
-		g_cEx_i = (float *)malloc(size);
-		g_cEy_r = (float *)malloc(size);
-		g_cEy_i = (float *)malloc(size);
-		g_cEz_r = (float *)malloc(size);
-		g_cEz_i = (float *)malloc(size);
-		g_cHx_r = (float *)malloc(size);
-		g_cHx_i = (float *)malloc(size);
-		g_cHy_r = (float *)malloc(size);
-		g_cHy_i = (float *)malloc(size);
-		g_cHz_r = (float *)malloc(size);
-		g_cHz_i = (float *)malloc(size);
-		// self copy
-		for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
-			for (int i = imin; i <  imax; i++) {
-			for (int j = jmin; j <= jmax; j++) {
-			for (int k = kmin; k <= kmax; k++) {
-				g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-				l_n = (ni * i) + (nj * j) + (nk * k) + n0 + (ifreq * nn);
-				g_cEx_r[g_n] = cEx_r[l_n];
-				g_cEx_i[g_n] = cEx_i[l_n];
+		// alloc global array and self copy
+		for (int c = 0; c < 12; c++) {
+			*global[c] = (float *)calloc((size_t)(NN * NFreq2), sizeof(float));
+			for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+				near3d_copy(idx, &local[c][ifreq * l_NN], &(*global[c])[ifreq * NN]);
 			}
+		}
+
+		// receive from the other processes
+		for (int irank = 1; irank < commSize; irank++) {
+			MPI_Recv(idx, 11, MPI_INT, irank, tag, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+			float *rbuf = (float *)malloc((size_t)idx[10] * sizeof(float));
+			for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+				for (int c = 0; c < 12; c++) {
+					MPI_Recv(rbuf, idx[10], MPI_FLOAT, irank, tag, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+					near3d_copy(idx, rbuf, &(*global[c])[ifreq * NN]);
+				}
 			}
-			}
-			for (int i = imin; i <= imax; i++) {
-			for (int j = jmin; j <  jmax; j++) {
-			for (int k = kmin; k <= kmax; k++) {
-				g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-				l_n = (ni * i) + (nj * j) + (nk * k) + n0 + (ifreq * nn);
-				g_cEy_r[g_n] = cEy_r[l_n];
-				g_cEy_i[g_n] = cEy_i[l_n];
-			}
-			}
-			}
-			for (int i = imin; i <= imax; i++) {
-			for (int j = jmin; j <= jmax; j++) {
-			for (int k = kmin; k <  kmax; k++) {
-				g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-				l_n = (ni * i) + (nj * j) + (nk * k) + n0 + (ifreq * nn);
-				g_cEz_r[g_n] = cEz_r[l_n];
-				g_cEz_i[g_n] = cEz_i[l_n];
-			}
-			}
-			}
-			for (int i = imin - 0; i <= imax; i++) {
-			for (int j = jmin - 1; j <= jmax; j++) {
-			for (int k = kmin - 1; k <= kmax; k++) {
-				g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-				l_n = (ni * i) + (nj * j) + (nk * k) + n0 + (ifreq * nn);
-				g_cHx_r[g_n] = cHx_r[l_n];
-				g_cHx_i[g_n] = cHx_i[l_n];
-			}
-			}
-			}
-			for (int i = imin - 1; i <= imax; i++) {
-			for (int j = jmin - 0; j <= jmax; j++) {
-			for (int k = kmin - 1; k <= kmax; k++) {
-				g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-				l_n = (ni * i) + (nj * j) + (nk * k) + n0 + (ifreq * nn);
-				g_cHy_r[g_n] = cHy_r[l_n];
-				g_cHy_i[g_n] = cHy_i[l_n];
-			}
-			}
-			}
-			for (int i = imin - 1; i <= imax; i++) {
-			for (int j = jmin - 1; j <= jmax; j++) {
-			for (int k = kmin - 0; k <= kmax; k++) {
-				g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-				l_n = (ni * i) + (nj * j) + (nk * k) + n0 + (ifreq * nn);
-				g_cHz_r[g_n] = cHz_r[l_n];
-				g_cHz_i[g_n] = cHz_i[l_n];
-			}
-			}
-			}
+			free(rbuf);
 		}
 	}
 
-	// loop on freqencies
-	for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
-
-		// root
-		if (commRank == 0) {
-			for (int irank = 1; irank < commSize; irank++) {
-				// receive local index
-				MPI_Recv(irecv, 11, MPI_INT, irank, tag, MPI_COMM_WORLD, &status);
-				const int imin = irecv[0];
-				const int imax = irecv[1];
-				const int jmin = irecv[2];
-				const int jmax = irecv[3];
-				const int kmin = irecv[4];
-				const int kmax = irecv[5];
-				const int ni   = irecv[6];
-				const int nj   = irecv[7];
-				const int nk   = irecv[8];
-				const int n0   = irecv[9];
-				const int nn   = irecv[10];
-				//printf("%d %d %d %d %d\n", commRank, imin, imax, n0, nn); fflush(stdout);
-
-				// alloc receive buffer
-				size = nn * sizeof(float);
-				float *recv_r = (float *)malloc(size);
-				float *recv_i = (float *)malloc(size);
-
-				// === copy from local array to global array ===
-
-				// Ex
-				MPI_Recv(recv_r, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				MPI_Recv(recv_i, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				for (int i = imin; i <  imax; i++) {
-				for (int j = jmin; j <= jmax; j++) {
-				for (int k = kmin; k <= kmax; k++) {
-					g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-					l_n = (ni * i) + (nj * j) + (nk * k) + n0;
-					g_cEx_r[g_n] = recv_r[l_n];
-					g_cEx_i[g_n] = recv_i[l_n];
-				}
-				}
-				}
-
-				// Ey
-				MPI_Recv(recv_r, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				MPI_Recv(recv_i, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				for (int i = imin; i <= imax; i++) {
-				for (int j = jmin; j <  jmax; j++) {
-				for (int k = kmin; k <= kmax; k++) {
-					g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-					l_n = (ni * i) + (nj * j) + (nk * k) + n0;
-					g_cEy_r[g_n] = recv_r[l_n];
-					g_cEy_i[g_n] = recv_i[l_n];
-				}
-				}
-				}
-
-				// Ez
-				MPI_Recv(recv_r, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				MPI_Recv(recv_i, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				for (int i = imin; i <= imax; i++) {
-				for (int j = jmin; j <= jmax; j++) {
-				for (int k = kmin; k <  kmax; k++) {
-					g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-					l_n = (ni * i) + (nj * j) + (nk * k) + n0;
-					g_cEz_r[g_n] = recv_r[l_n];
-					g_cEz_i[g_n] = recv_i[l_n];
-				}
-				}
-				}
-
-				// Hx
-				MPI_Recv(recv_r, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				MPI_Recv(recv_i, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				for (int i = imin - 0; i <= imax; i++) {
-				for (int j = jmin - 1; j <= jmax; j++) {
-				for (int k = kmin - 1; k <= kmax; k++) {
-					g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-					l_n = (ni * i) + (nj * j) + (nk * k) + n0;
-					g_cHx_r[g_n] = recv_r[l_n];
-					g_cHx_i[g_n] = recv_i[l_n];
-				}
-				}
-				}
-
-				// Hy
-				MPI_Recv(recv_r, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				MPI_Recv(recv_i, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				for (int i = imin - 1; i <= imax; i++) {
-				for (int j = jmin - 0; j <= jmax; j++) {
-				for (int k = kmin - 1; k <= kmax; k++) {
-					g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-					l_n = (ni * i) + (nj * j) + (nk * k) + n0;
-					g_cHy_r[g_n] = recv_r[l_n];
-					g_cHy_i[g_n] = recv_i[l_n];
-				}
-				}
-				}
-
-				// Hz
-				MPI_Recv(recv_r, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				MPI_Recv(recv_i, nn, MPI_FLOAT, irank, tag, MPI_COMM_WORLD, &status);
-				for (int i = imin - 1; i <= imax; i++) {
-				for (int j = jmin - 1; j <= jmax; j++) {
-				for (int k = kmin - 0; k <= kmax; k++) {
-					g_n = (Ni * i) + (Nj * j) + (Nk * k) + N0 + (ifreq * NN);
-					l_n = (ni * i) + (nj * j) + (nk * k) + n0;
-					g_cHz_r[g_n] = recv_r[l_n];
-					g_cHz_i[g_n] = recv_i[l_n];
-				}
-				}
-				}
-
-				// free
-				free(recv_r);
-				free(recv_i);
+	// non-root : send to root
+	else {
+		assert(idx[10] > 0);
+		MPI_Send(idx, 11, MPI_INT, 0, tag, MPI_COMM_WORLD);
+		for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+			for (int c = 0; c < 12; c++) {
+				MPI_Send(&local[c][ifreq * l_NN], idx[10], MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
 			}
-		}
-
-		// non-root
-		else {
-			// send to root
-			// index
-			isend[0]  = iMin;
-			isend[1]  = iMax;
-			isend[2]  = jMin;
-			isend[3]  = jMax;
-			isend[4]  = kMin;
-			isend[5]  = kMax;
-			isend[6]  = (int)Ni;
-			isend[7]  = (int)Nj;
-			isend[8]  = (int)Nk;
-			isend[9]  = (int)N0;
-			isend[10] = (int)NN;
-			MPI_Send(isend, 11, MPI_INT, 0, tag, MPI_COMM_WORLD);
-
-			// data
-			const int64_t ns = ifreq * NN;
-			const int nn = (int)NN;
-			assert(nn > 0);
-			MPI_Send(&cEx_r[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cEx_i[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cEy_r[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cEy_i[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cEz_r[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cEz_i[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cHx_r[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cHx_i[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cHy_r[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cHy_i[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cHz_r[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-			MPI_Send(&cHz_i[ns], nn, MPI_FLOAT, 0, tag, MPI_COMM_WORLD);
-
 		}
 	}
 
