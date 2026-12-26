@@ -317,6 +317,15 @@ jobs:
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
 
+      # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期を neff からの理論値と比較 (±0.5%)
+      - name: Smoke test — full-vector mode beating (HE11 + TE01)
+        run: |
+          mkdir -p /tmp/smoke-vbeat && cp "$GITHUB_WORKSPACE/data/sample/vector_mode_beat.ofd" /tmp/smoke-vbeat/
+          cd /tmp/smoke-vbeat
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_mode_beat.ofd
+          grep -q "normal end" obpm.log
+          python3 "$GITHUB_WORKSPACE/tools/check_vector_mode_beat.py" time_series_data.h5 obpm.log
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -631,6 +640,15 @@ jobs:
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
 
+      # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期を neff からの理論値と比較 (±0.5%)
+      - name: Smoke test — full-vector mode beating (HE11 + TE01)
+        run: |
+          mkdir -p /tmp/smoke-vbeat && cp "$GITHUB_WORKSPACE/data/sample/vector_mode_beat.ofd" /tmp/smoke-vbeat/
+          cd /tmp/smoke-vbeat
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out vector_mode_beat.ofd
+          grep -q "normal end" obpm.log
+          python3 "$GITHUB_WORKSPACE/tools/check_vector_mode_beat.py" time_series_data.h5 obpm.log
+
       # PML 吸収境界 : 15 度傾けたビームを側壁へ入射させ、出口電力で判定する。
       # PML が効いていれば全電力が吸収されて output power = 3.085e-02
       # (入射比 7.67e-05)、効かず反射すると 3.949e+02 (0.982) に戻るため
@@ -856,6 +874,12 @@ jobs:
                /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+          # 完全ベクトルの高次モード励振 : HE11 + TE01 のビート周期 (±0.5%)
+          mkdir -p ../smoke-vbeat && cd ../smoke-vbeat
+          cp ../data/sample/vector_mode_beat.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out vector_mode_beat.ofd
+          grep -q "normal end" obpm.log
+          python ../tools/check_vector_mode_beat.py time_series_data.h5 obpm.log
           # テーパ/ツイスト (座標変換) : 合計回転角のログと断熱的な電力保存を判定する
           mkdir -p ../smoke-tt && cd ../smoke-tt
           cp ../data/sample/taper_twist.ofd .

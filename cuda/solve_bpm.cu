@@ -738,8 +738,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		Wm.k0 = k0;
 		Wm.n0 = P->n_0;
 		Wm.wideangle = 0;
-		// 完全ベクトル (pol = 3) の高次モード・重ね合わせはスカラーのモードを
-		// 入射偏波角で Ex / Ey に分配する (基本モード単独は下で完全ベクトルの解に置換)
+		// 完全ベクトル (pol = 3) の基本モード単独では、まずスカラーのモードを求めてから
+		// 完全ベクトルの解に置き換える (下)
 		Wm.pol = fullvec ? 0 : BPM.pol;
 		Wm.symx = BPM.symx;   // 対称境界はモード解析にも適用する (未設定だと未初期化)
 		Wm.symy = BPM.symy;
@@ -747,7 +747,74 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		// 参照屈折率 n0 と比較すると、GRIN のように n0 = 軸上最大値の入力で
 		// 導波構造があるのに「モード無し」と誤判定する
 		const double nthr2 = wabpm_guided_threshold(&Wm, n2m);
-		if (((double)nmax * nmax) > nthr2) {
+		// 完全ベクトル (polarization = full) の高次モード・重ね合わせ :
+		// 番号は完全ベクトルのモードの neff 降順 (0, 1 = HE11 の x / y 偏波, 2 = TE01 など。
+		// /modes/mode<i> の i - 1 と同じ)。基本モード単独 (mode 0) は偏波角に対応する下の経路
+		const int fvHigh = fullvec && ((BPM.launchNModes > 1) || (BPM.launchIdx[0] > 0));
+		if (fvHigh && (((double)nmax * nmax) > nthr2)) {
+			int m = 0;
+			for (int n = 0; n < BPM.launchNModes; n++) m = MAX(m, BPM.launchIdx[n]);
+			// 1 本余分に求める (縮退した組の途中で切れて偏波の向きが定まらないのを防ぐ)
+			std::complex<double> *modes = new std::complex<double>[(size_t)(m + 2) * 2 * Nm];
+			double *neff = new double[m + 2];
+			const int nFound = wabpm_fv_find_modes(&Wm, n2m, m + 2, 500, 1e-9, modes, neff);
+			if (nFound >= m + 1) {
+				const double volt = (NFeed > 0) ? Feed[0].volt : 1;
+				const double ktx = k0 * P->n_0 * sin(BPM.tiltx * DTOR);
+				const double kty = k0 * P->n_0 * sin(BPM.tilty * DTOR);
+				// Ex, Ey を続けた 2N 要素で重ね合わせ、全体を volt^2 に正規化する
+				std::complex<double> *sup = new std::complex<double>[2 * Nm];
+				for (long i = 0; i < 2 * Nm; i++) sup[i] = 0.0;
+				for (int n = 0; n < BPM.launchNModes; n++) {
+					const std::complex<double> *src = &modes[(size_t)BPM.launchIdx[n] * 2 * Nm];
+					for (long i = 0; i < 2 * Nm; i++) sup[i] += BPM.launchCoef[n] * src[i];
+				}
+				double nrm2 = 0;
+				for (long i = 0; i < 2 * Nm; i++) nrm2 += std::norm(sup[i]);
+				const double scale = (nrm2 > 0) ? (volt / sqrt(nrm2)) : 0;
+				double power = 0;
+				for (long i = 0; i < Nm; i++) {
+					const long ix = i % Nx;
+					const long iy = i / Nx;
+					const double ph = -(ktx * (Xc[ix] - xc0)) - (kty * (Yc[iy] - yc0));
+					const std::complex<double> r = scale * std::complex<double>(cos(ph), sin(ph));
+					const std::complex<double> ex = r * sup[i];
+					const std::complex<double> ey = r * sup[Nm + i];
+					floatcomplex vx = {(float)ex.real(), (float)ex.imag()};
+					floatcomplex vy = {(float)ey.real(), (float)ey.imag()};
+					P->E1[i] = vx;
+					E1y[i] = vy;
+					power += std::norm(ex) + std::norm(ey);
+				}
+				delete[] sup;
+				P->precisePower = power;
+				mode_neff = neff[BPM.launchIdx[0]];   /* 代表値 : 先頭に指定したモード */
+				fvLaunched = 1;
+				launched = 1;
+				int len = sprintf(str, "launch : full-vector mode(s) :");
+				for (int n = 0; n < BPM.launchNModes; n++) {
+					len += sprintf(str + len, " %d(c=%g, neff=%.6f)",
+								   BPM.launchIdx[n], BPM.launchCoef[n], neff[BPM.launchIdx[n]]);
+				}
+				if (io) fprintf(fp, "%s\n", str);
+				fprintf(stdout, "%s\n", str);
+				if (BPM.polAngle != 0) {
+					sprintf(str, "*** warning : polarization angle is ignored by launch = mode with"
+								 " full-vector modes other than mode 0 (each mode has its own polarization).");
+					if (io) fprintf(fp, "%s\n", str);
+					fprintf(stdout, "%s\n", str);
+				}
+				if ((BPM.tiltx != 0) || (BPM.tilty != 0)) {
+					sprintf(str, "launch : beamtilt (%.3f, %.3f) [deg] applied to the mode field",
+							BPM.tiltx, BPM.tilty);
+					if (io) fprintf(fp, "%s\n", str);
+					fprintf(stdout, "%s\n", str);
+				}
+			}
+			delete[] modes;
+			delete[] neff;
+		}
+		else if (((double)nmax * nmax) > nthr2) {
 		    /* 重ね合わせる最大モード番号まで求める */
 		    int m = 0;
 		    for (int n = 0; n < BPM.launchNModes; n++) {
@@ -880,12 +947,6 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 					if (io) fprintf(fp, "%s\n", str);
 					fprintf(stdout, "%s\n", str);
 					delete[] fx; delete[] fy; delete[] gx; delete[] gy;
-				}
-				else if (fullvec) {
-					sprintf(str, "*** note : launch = mode under polarization = full uses scalar modes"
-								 " split by the polarization angle (full-vector modes : fundamental only).");
-					if (io) fprintf(fp, "%s\n", str);
-					fprintf(stdout, "%s\n", str);
 				}
 		    }
 		    delete[] modes;

@@ -41,7 +41,7 @@ CASES = [
     ("fullvec_mode0", FV, (), (), 1e-6),
     ("fullvec_angle30", FV, ("polarization",), ("polarization = full 30",), 1e-6),
     ("fullvec_gauss_pml", FV, ("launch",), ("beam = 0.6e-6", "pml = 0.4e-6"), 1e-6),
-    ("fullvec_superposition", FV, ("launch",), ("launch = mode 0 1 1 0.5",), 1e-6),
+    ("fullvec_superposition", VM, ("modes",), ("launch = mode 0 2:0.5",), 1e-6),
     ("fullvec_wideangle1", FV, (), ("wideangle = 1",), 1e-6),
     ("fullvec_wideangle2", FV, (), ("wideangle = 2",), 1e-5),
     ("fullvec_evdamp_frames", FV, (), ("evdamp = 0.1", "frames = 5 complex"), 1e-6),
