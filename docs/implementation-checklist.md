@@ -1371,3 +1371,24 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
     - サンプル : neff 1.179163、Ey の電力比 1.064e-2 で全領域と一致 (4 スレッドで 3.8 秒 → 1.5 秒)。CI (3 OS) に追加
     - 既存 30 サンプル (1,716 データセット) は変更前とビット一致
     - CUDA : 模擬実行で CPU 版と一致 (7.7e-8 以下)。nvcc 12.0 でコンパイルのみ確認 (実機は未実行)
+
+# 第 32 回: 半ベクトルのモード解析
+
+- [x] **`modes = <n>` が `polarization = x | y` でもスカラーのモードを返していた** ✅ 対応済み (CPU / CUDA)
+  - 場所: `bpm/vmodes.cpp` (`wabpm_sv_find_modes`)、`sol/solve_bpm.cpp`、`cuda/solve_bpm.cu`、
+    `data/sample/semivector_modes.ofd`、`data/slab_polarization.ofd` (期待値の記載)
+  - 影響 (対応前): 警告なしで偏波を無視していた。`data/slab_polarization.ofd` (n = 2.0 / 1.0, TM) の neff は
+    1.673451 (TE の値) で、TM0 の厳密解 1.355680 と 0.32 違っていた。`launch = mode 0` は半ベクトルで
+    求めていたので同じ入力の中でも食い違い、`excite` の励振は伝搬中のモードと合わなかった
+  - 対応内容: 完全ベクトル用のブロック Davidson 法を 1 成分にも使えるようにし、伝搬と同じ Stern 差分の
+    演算子で解く。Stern 差分の演算子は自己共役でなくモードが厳密には直交しないため、`launch = mode m` (m >= 1)
+    も同じ方法に揃えた (従来の直交化との差は小さく、界の 1 − 重なり² で 2e-7 以下)。
+    **`polarization = x | y` で `modes` を使う計算の `/modes`・`/trace/overlap`・`excite` の結果は変わる**
+  - 検証:
+    - `slab_polarization.ofd` の TM0 : 1.357278 → 1.356079 → 1.355780 (dx を半分ずつ) で、厳密解 1.355680
+      (y 方向の閉じ込めを含む) へ 2 次で収束
+    - 細長いコアの neff を外挿した平板の値 : TM0 +2.3e-4、TE0 +2.1e-4 (`tests/test_fullvec.cpp`)
+    - `excite` の overlap : a = 0.8um のシリカ細線で 0.981 → 0.999995、`semivector_modes.ofd` で 0.974 → 1.000000
+    - 既存 31 サンプル (1,774 データセット) は、`slab_polarization.ofd` の `/modes`・`/trace/overlap` 以外ビット一致
+    - CI : 平板の判定を TM (厳密解) と TE (スカラー、従来の判定) の 2 本にし、`semivector_modes.ofd` を 3 OS に追加
+    - CUDA : 模擬実行で CPU 版とビット一致。nvcc 12.0 でコンパイルのみ確認 (実機は未実行)

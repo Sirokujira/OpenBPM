@@ -104,6 +104,11 @@ int wabpm_fv_find_mode(const wabpm_params *W, const std::complex<double> *n2, in
 //   戻り値は収束したモード数。モードは一般に互いに直交しない (P が自己共役でないため)
 int wabpm_fv_find_modes(const wabpm_params *W, const std::complex<double> *n2, int nModes,
                         int maxIter, double tol, std::complex<double> *modes, double *neff);
+// 同じ方法で半ベクトル (W->pol = 1, 2) のモードを求める。modes : nModes * (Nx*Ny)。
+// Stern 差分の演算子は自己共役でなくモードが厳密には直交しないため、直交化で
+// 減次する wabpm_find_modes では 2 番目以降がわずかにずれる
+int wabpm_sv_find_modes(const wabpm_params *W, const std::complex<double> *n2, int nModes,
+                        int maxIter, double tol, std::complex<double> *modes, double *neff);
 
 #endif
 

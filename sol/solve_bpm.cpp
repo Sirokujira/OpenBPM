@@ -675,6 +675,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     // 完全ベクトルの対称境界 : 入力の sym / anti は入射偏波の成分 (0 度なら Ex, 90 度なら Ey) の
     // 対称性。演算子には Ex のパリティを渡す (Ey は逆のパリティになる, bpm/wabpm.cpp)
     const int hasSym = (BPM.symx || BPM.symy);
+    const int semivec = (BPM.pol == 1) || (BPM.pol == 2);
     const int polY = fullvec && (fabs(sin(BPM.polAngle * DTOR)) > 0.5);
     const int symxE = polY ? wabpm_flip_sym(BPM.symx) : BPM.symx;
     const int symyE = polY ? wabpm_flip_sym(BPM.symy) : BPM.symy;
@@ -943,7 +944,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             Wm.dz = 2 * k0 * P->n_0 / mu_max;
             std::complex<double> *modes = new std::complex<double>[(size_t)(m + 1) * Nm];
             double *neff = new double[m + 1];
-            const int nFound = wabpm_find_modes(&Wm, n2m, m + 1, 20000, 1e-10, modes, neff);
+            // 半ベクトルのモードは厳密には直交しないので、高次は直交化によらない方法で求める (bpm/vmodes.cpp)
+            const int nFound = (semivec && (m > 0))
+                ? wabpm_sv_find_modes(&Wm, n2m, m + 1, 500, 1e-9, modes, neff)
+                : wabpm_find_modes(&Wm, n2m, m + 1, 20000, 1e-10, modes, neff);
             if (nFound >= m + 1) {
                 const double volt = (NFeed > 0) ? Feed[0].volt : 1;
                 // 入射ビームの傾き (beamtilt =) : ガウシアンと同じ横方向波数の
@@ -1086,7 +1090,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     //   導波モードを求め、neff をログへ、モード形状を HDF5 (/modes) へ出力する。
     //   excite 指定時は入射ビームを基本モードで置き換える (モード整合励振)。
     //   曲げ (bend) は反映しない (直線導波路の入力断面のモード)。
-    //   半ベクトルの deflation は近似のためスカラー演算子で解析する。
+    //   半ベクトル (polarization = x | y) は伝搬と同じ Stern 差分の演算子で解く (bpm/vmodes.cpp)。
     //   完全ベクトル (polarization = full) では Ex / Ey を結合した演算子のモードを
     //   求める (bpm/vmodes.cpp)。modeFields は 1 モードあたり Ex, Ey の順に 2 成分。
     //   launch = mode と併用した場合、励振は launch (重ね合わせ可) を優先し
@@ -1106,7 +1110,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         Wm.k0 = k0;
         Wm.n0 = P->n_0;
         Wm.wideangle = 0;
-        Wm.pol = 0;
+        Wm.pol = semivec ? BPM.pol : 0;
         Wm.symx = symxE;
         Wm.symy = symyE;
 
@@ -1132,11 +1136,12 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         modeNeff = new double[BPM.nmodes];
         nModesFound = fullvec
             ? wabpm_fv_find_modes(&Wm, n2m, BPM.nmodes, 500, 1e-9, modeFields, modeNeff)
+            : semivec ? wabpm_sv_find_modes(&Wm, n2m, BPM.nmodes, 500, 1e-9, modeFields, modeNeff)
             : wabpm_find_modes(&Wm, n2m, BPM.nmodes, 20000, 1e-12, modeFields, modeNeff);
         delete[] n2m;
 
         sprintf(str, "modes : %d / %d converged (%s)", nModesFound, BPM.nmodes,
-                fullvec ? "block Davidson, full-vector" : "imaginary-distance BPM, scalar");
+                fullvec ? "block Davidson, full-vector" : semivec ? "block Davidson, semi-vector" : "imaginary-distance BPM, scalar");
         if (io) fprintf(fp, "%s\n", str);
         fprintf(stdout, "%s\n", str);
         for (int m = 0; m < nModesFound; m++) {

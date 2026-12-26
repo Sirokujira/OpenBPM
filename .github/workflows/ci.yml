@@ -196,22 +196,29 @@ jobs:
                print "GRIN mode OK: neff = " $NF; ok = 1 }
                END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
 
-      # 高コントラストスラブのモード解析 : 半ベクトル/スカラーの導波判定と
+      # 高コントラストスラブのモード解析 : 偏波に応じたモードが求まることと、導波判定・
       # 虚軸伝搬の 2 段階反復 (格子スケールでの仕上げ) の回帰検出。
       # コアが y の上下端に達する形状なので、導波判定を境界リング全体の最大値で
       # 行う退行が入ると「modes : 0 / 1」となり neff 行が消える。
-      # 期待値: 分散方程式の厳密解 1.674176 に対し、y 方向の閉じ込め (-1.7e-3) と
-      # 離散化 (+1e-3) を含めてログ値 1.673451。判定は ±3e-3。
-      - name: Smoke test — high-contrast slab mode (TE dispersion)
+      #   polarization = x (半ベクトル) : TM0 の厳密解 1.355680 (y 方向の閉じ込めを含む) と比較。±3e-3
+      #   scalar (虚軸伝搬)             : TE0 の厳密解 1.674176 に y 方向の閉じ込め (-1.7e-3) と
+      #                                   離散化 (+1e-3) を含めたログ値 1.673451 と比較。±3e-3
+      - name: Smoke test — high-contrast slab mode (TM / TE dispersion)
         run: |
           mkdir -p /tmp/smoke-slab && cd /tmp/smoke-slab
-          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out "$GITHUB_WORKSPACE/data/slab_polarization.ofd"
-          grep -q "normal end" obpm.log
-          grep -q "modes : 1 / 1 converged" obpm.log
-          awk '/mode 1 : neff/ { err = $NF - 1.673451; if (err < 0) err = -err
-               if (err > 3e-3) { print "FAIL: slab neff " $NF " != 1.673451 (err " err ")"; exit 1 }
-               print "slab mode OK: neff = " $NF; ok = 1 }
-               END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
+          cp "$GITHUB_WORKSPACE/data/slab_polarization.ofd" tm.ofd
+          # モード解析は入力断面だけを使うので、スカラーの方は伝搬を短くする
+          sed 's/^polarization = x/polarization = scalar/; s/^zmesh = .*/zmesh = 0 10 1e-6/' tm.ofd > te.ofd
+          for c in "tm 1.355680" "te 1.673451"; do
+            set -- $c
+            "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out $1.ofd
+            grep -q "normal end" obpm.log
+            grep -q "modes : 1 / 1 converged" obpm.log
+            awk -v ref=$2 -v name=$1 '/mode 1 : neff/ { err = $NF - ref; if (err < 0) err = -err
+                 if (err > 3e-3) { print "FAIL: slab " name " neff " $NF " != " ref " (err " err ")"; exit 1 }
+                 print "slab mode OK: " name " neff = " $NF " (ref " ref ")"; ok = 1 }
+                 END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
+          done
 
       # 完全ベクトル BPM : 空気中のシリカ細線 (n = 1.45 / 1.0, a = 0.5um) を HE11 型モードで
       # 励振する。判定 (期待値は data/sample/fullvec_nanowire.ofd と tests/test_fullvec.cpp):
@@ -316,6 +323,19 @@ jobs:
                /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+
+      # 半ベクトルのモード解析 : 細長いコアの neff を外挿した値が平板の TM0 (厳密解) と一致し、励振が形を保つ
+      - name: Smoke test — semi-vector mode analysis (slab TM0)
+        run: |
+          mkdir -p /tmp/smoke-svm && cp "$GITHUB_WORKSPACE/data/sample/semivector_modes.ofd" /tmp/smoke-svm/
+          cd /tmp/smoke-svm
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out semivector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk '/^mode [12] : neff/ { n[$2] = $6 + 0 }
+               /overlap eta_1/ { eta = $6 + 0 }
+               END { v = sqrt((4 * n[1] * n[1] - n[2] * n[2]) / 3); e = v - 1.348329; if (e < 0) e = -e
+               if (e > 2e-3 || eta < 0.9999) { print "FAIL: slab TM0 " v " (exact 1.348329), eta_1 " eta; exit 1 }
+               print "semi-vector modes OK: slab TM0 " v " (exact 1.348329), eta_1 " eta }' obpm.log
 
       # 完全ベクトル + 対称境界 : 1/4 領域の neff が全領域の値と一致し、Ey の電力比が厳密値の ±5% 以内
       - name: Smoke test — full-vector BPM with symmetry (quarter domain)
@@ -654,6 +674,19 @@ jobs:
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
 
+      # 半ベクトルのモード解析 : 細長いコアの neff を外挿した値が平板の TM0 (厳密解) と一致し、励振が形を保つ
+      - name: Smoke test — semi-vector mode analysis (slab TM0)
+        run: |
+          mkdir -p /tmp/smoke-svm && cp "$GITHUB_WORKSPACE/data/sample/semivector_modes.ofd" /tmp/smoke-svm/
+          cd /tmp/smoke-svm
+          "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out semivector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk '/^mode [12] : neff/ { n[$2] = $6 + 0 }
+               /overlap eta_1/ { eta = $6 + 0 }
+               END { v = sqrt((4 * n[1] * n[1] - n[2] * n[2]) / 3); e = v - 1.348329; if (e < 0) e = -e
+               if (e > 2e-3 || eta < 0.9999) { print "FAIL: slab TM0 " v " (exact 1.348329), eta_1 " eta; exit 1 }
+               print "semi-vector modes OK: slab TM0 " v " (exact 1.348329), eta_1 " eta }' obpm.log
+
       # 完全ベクトル + 対称境界 : 1/4 領域の neff が全領域の値と一致し、Ey の電力比が厳密値の ±5% 以内
       - name: Smoke test — full-vector BPM with symmetry (quarter domain)
         run: |
@@ -902,6 +935,16 @@ jobs:
                /overlap eta_1/ { if ($6 + 0 < 0.999) { print "FAIL: eta_1 " $6; exit 1 } ok = 1 }
                END { if (n != 6 || !ok) { print "FAIL: vector modes found " n + 0; exit 1 }
                print "vector modes OK: 6 modes within 5e-3 of exact" }' obpm.log
+          # 半ベクトルのモード解析 : 細長いコアの neff の外挿値が平板の TM0 (厳密解) と一致すること
+          mkdir -p ../smoke-svm && cd ../smoke-svm
+          cp ../data/sample/semivector_modes.ofd .
+          ../bin/obpm.exe -n 2 -no-fdtd-out semivector_modes.ofd
+          grep -q "normal end" obpm.log
+          awk '/^mode [12] : neff/ { n[$2] = $6 + 0 }
+               /overlap eta_1/ { eta = $6 + 0 }
+               END { v = sqrt((4 * n[1] * n[1] - n[2] * n[2]) / 3); e = v - 1.348329; if (e < 0) e = -e
+               if (e > 2e-3 || eta < 0.9999) { print "FAIL: slab TM0 " v " (exact 1.348329), eta_1 " eta; exit 1 }
+               print "semi-vector modes OK: slab TM0 " v " (exact 1.348329), eta_1 " eta }' obpm.log
           # 完全ベクトル + 対称境界 : 1/4 領域の neff が全領域の値と一致し、Ey の電力比が ±5% 以内
           mkdir -p ../smoke-fvsym && cd ../smoke-fvsym
           cp ../data/sample/fullvec_symmetry.ofd .

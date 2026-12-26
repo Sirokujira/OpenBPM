@@ -703,6 +703,56 @@ int main(void)
         }
     }
 
+    // --- 13. 半ベクトルのモード (wabpm_sv_find_modes) ---
+    // y に長いコア (厚さ 1.2um x 長さ 8um) では neff^2 = neff_slab^2 - (p pi/(k0 Leff))^2 (p = 1, 2, ...)
+    // なので、(4 neff1^2 - neff2^2)/3 が平板の厳密解になる (pol = 1 : TM, pol = 2 : TE)
+    {
+        const int Mx = 64, My = 50;
+        const double dx = 0.05e-6, dy = 0.2e-6, h = 0.6e-6, L = 4e-6;
+        const double n1 = 1.45, n2 = 1.0;
+        const size_t NN = (size_t)Mx * My;
+        std::vector<cplx> m2(NN), md(NN * 4);
+        for (size_t i = 0; i < NN; i++) {
+            const double x = coord((int)(i % Mx), Mx, dx), y = coord((int)(i / Mx), My, dy);
+            m2[i] = ((std::fabs(x) < h) && (std::fabs(y) < L)) ? n1 * n1 : n2 * n2;
+        }
+        for (int pol = 1; pol <= 2; pol++) {
+            // 平板の偶モード : kappa tan(kappa h) = r gamma (TM : r = n1^2/n2^2, TE : r = 1)
+            const double r = (pol == 1) ? (n1 * n1) / (n2 * n2) : 1.0;
+            double lo = 1e-9, hi = std::min(M_PI / 2, h * k0 * std::sqrt(n1 * n1 - n2 * n2)) - 1e-9;
+            for (int it = 0; it < 200; it++) {
+                const double u = 0.5 * (lo + hi);
+                const double w = std::sqrt(std::max(0.0, h * h * k0 * k0 * (n1 * n1 - n2 * n2) - u * u));
+                if (u * std::tan(u) < r * w) lo = u; else hi = u;
+            }
+            const double slab = std::sqrt(n1 * n1 - (lo / (h * k0)) * (lo / (h * k0)));
+            wabpm_params Q;
+            setup(&Q, Mx, dx, k0, 1.3);
+            Q.Ny = My;
+            Q.dy = dy;
+            Q.pol = pol;
+            double ne[4] = {0};
+            const int nf = wabpm_sv_find_modes(&Q, &m2[0], 4, 500, 1e-9, &md[0], ne);
+            const double ext = std::sqrt((4 * ne[0] * ne[0] - ne[1] * ne[1]) / 3);
+            char det[256];
+            std::snprintf(det, sizeof(det), "found %d, neff %.6f %.6f -> %.6f vs exact slab %s %.6f (err %+.1e)",
+                          nf, ne[0], ne[1], ext, (pol == 1) ? "TM0" : "TE0", slab, ext - slab);
+            check_true(std::string("semi-vector modes : pol = ") + ((pol == 1) ? "x" : "y"),
+                       (nf == 4) && (std::fabs(ext - slab) < 2e-3), det);
+            double maxres = 0;
+            for (int m = 0; m < nf; m++) {
+                std::vector<cplx> px(NN);
+                wabpm_apply_P(&Q, &md[NN * m], &m2[0], &px[0]);
+                const double mu = k0 * k0 * (ne[m] * ne[m] - Q.n0 * Q.n0);
+                double rr = 0;
+                for (size_t i = 0; i < NN; i++) rr += std::norm(px[i] - mu * md[NN * m + i]);
+                maxres = std::max(maxres, std::sqrt(rr) / (k0 * k0));
+            }
+            std::snprintf(det, sizeof(det), "max residual %.1e", maxres);
+            check_true("semi-vector modes are eigenfunctions", maxres < 1e-8, det);
+        }
+    }
+
     std::printf("\n%s : %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -55,6 +55,7 @@ CASES = [
     ("fullvec_sym_angle90", SY, ("polarization", "launch"),
      ("polarization = full 90", "beam = 0.6e-6", "wideangle = 2", "tpa = 3 100"), 1e-5),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
+    ("semivec_modes", VM, ("polarization",), ("polarization = x",), 1e-6),
     ("semivec_wa2_evdamp", FV, ("polarization",),
      ("polarization = x", "wideangle = 2", "evdamp = 0.05"), 1e-5),
     ("semivec_evdamp", FV, ("polarization",), ("polarization = y", "evdamp = 0.05"), 1e-6),
