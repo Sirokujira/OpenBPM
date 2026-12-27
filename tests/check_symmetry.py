@@ -41,7 +41,6 @@ geometry = 2 1 -24e-6 24e-6 -24e-6 24e-6 0 60e-6
 geometry = 3 13 -9.6e-6 9.6e-6 -9.6e-6 9.6e-6 0 60e-6
 feed = Z 0 0 0 1 0 0
 beam = 2e-6 7e-6 0
-refindex = 1.448
 frequency2 = 1.93414489e14 1.93414489e14 0
 {opt}
 end
@@ -89,6 +88,9 @@ def main():
     args = ap.parse_args()
     work = args.workdir or tempfile.mkdtemp()
 
+    bad = 0
+    n0 = iyz = None     # 直前の計算の参照屈折率と、出口での中心列の強度
+
     def run(name, half, opt, text=None):
         d = os.path.join(work, name)
         os.makedirs(d, exist_ok=True)
@@ -99,10 +101,11 @@ def main():
         if r.returncode != 0:
             sys.exit(f"solver failed (exit {r.returncode}): {name}")
         with h5py.File(os.path.join(d, "time_series_data.h5"), "r") as f:
+            nonlocal n0, iyz
+            n0, iyz = float(f["/metadata/n_0"][()]), f["/field/Iyz"][-1]
             return (f["/field/Efinal_r"][()] + 1j * f["/field/Efinal_i"][()], f["/field/n_out_r"][()],
                     f["/trace/power"][()])
 
-    bad = 0
 
     def check(name, ok, text):
         nonlocal bad
@@ -114,6 +117,7 @@ def main():
             tag = f"{len(opt)}_{len(topt)}"
             e, n, _ = run("full" + tag, False, opt + topt)
             m = e.shape[1] // 2
+            n0_full = n0
             plus, minus = e[:, m:], e[:, m - 1::-1]
             for sym, ref in (("sym", plus + minus), ("anti", plus - minus)):
                 h, nh, _ = run(sym + tag, True, opt + topt + f"symmetry = x {sym}")
@@ -122,6 +126,10 @@ def main():
                 # 許容値 : 近軸は float の丸めと電力補正 (fieldCorrection) の差で 1e-4 台、広角は倍精度
                 tol = 1e-3 if not opt else 1e-5
                 check(f"{path} {tname} {sym}", d < tol and dn < 1e-5, f"界の差 {d:.1e} (許容 {tol:.0e}), n_out の差 {dn:.1e}")
+                # 既定の参照屈折率と伝搬マップは、鏡像面 (全領域の中央) の値になること
+                di = np.abs(iyz - np.abs(h[:, 0])**2).max() / np.abs(h).max()**2
+                check(f"{path} {tname} {sym} 中心", n0 == n0_full and di < 1e-5,
+                      f"n_0 {n0:.6f} / 全領域 {n0_full:.6f}, /field/Iyz と鏡像面の強度の差 {di:.1e}")
 
     theory = tpa_theory()
     for path, opt in (("近軸", ""), ("広角", "wideangle = 1\n")):

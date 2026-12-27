@@ -71,6 +71,9 @@ def main():
         dx = read_scalar(f, "/metadata/grid_dx")
         dz = read_scalar(f, "/metadata/grid_dz")
         dy = read_scalar(f, "/metadata/grid_dy")
+        # 節点座標。対称境界の半領域など、原点が中央に無いメッシュでも正しい位置に描く
+        xn = f["/metadata/Xn"][:] if "/metadata/Xn" in f else None
+        yn = f["/metadata/Yn"][:] if "/metadata/Yn" in f else None
         frame_interval = read_scalar(f, "/metadata/frame_interval", 0)
         trace = {}
         if "/trace" in f:
@@ -95,6 +98,12 @@ def main():
         Ifinal = Iex + ey2   # 全強度 |Ex|^2 + |Ey|^2 (/field/Ixz・/trace と同じ定義)
     Ny, Nx = Ifinal.shape
 
+    def extent(node, n, d):
+        """軸の両端の座標 [um]。座標の無い古いファイルでは原点中心とみなす"""
+        if node is not None and len(node) == n + 1:
+            return [node[0] * 1e6, node[-1] * 1e6]
+        return [-n / 2 * d * 1e6, n / 2 * d * 1e6]
+
     def scale(I):
         if args.db:
             ref = I.max() if I.max() > 0 else 1.0
@@ -103,8 +112,7 @@ def main():
 
     def extent_xy():
         if dx and dy:
-            return [-Nx / 2 * dx * 1e6, Nx / 2 * dx * 1e6,
-                    -Ny / 2 * dy * 1e6, Ny / 2 * dy * 1e6]
+            return extent(xn, Nx, dx) + extent(yn, Ny, dy)
         return None
 
     unit = "um" if dx else "cell"
@@ -113,13 +121,13 @@ def main():
     if ixz is not None:
         Nz = ixz.shape[0]
         fig, ax = plt.subplots(figsize=(8, 5))
-        ext = ([0, Nz * dz * 1e6, -Nx / 2 * dx * 1e6, Nx / 2 * dx * 1e6]
+        ext = ([0, Nz * dz * 1e6] + extent(xn, Nx, dx)
                if (dx and dz) else None)
         im = ax.imshow(scale(ixz).T, origin="lower", aspect="auto", extent=ext,
                        cmap="inferno")
         ax.set_xlabel(f"z [{unit}]")
         ax.set_ylabel(f"x [{unit}]")
-        ax.set_title("|E(x, y=Ny/2, z)|^2" + (" [dB]" if args.db else ""))
+        ax.set_title("|E(x, z)|^2 (center row)" + (" [dB]" if args.db else ""))
         fig.colorbar(im, ax=ax)
         fig.tight_layout()
         fig.savefig(f"{prefix}_ixz.png", dpi=150)

@@ -391,6 +391,13 @@ typedef struct {
     double x0, y0;          // 座標原点のセル番号
 } bpm_xform_t;
 
+// 構造の中心のセル番号。伝搬マップの断面と、既定の参照屈折率に使う。
+// 対称境界がある軸では鏡像面に接するセル 0 で、全領域のセル n / 2 と同じ位置になる
+static int bpmCenter(long n, int sym)
+{
+    return sym ? 0 : (int)(n / 2);
+}
+
 static double bpmOrigin(int n, int sym)
 {
     return sym ? -0.5 : ((n - 1) / 2.0);
@@ -590,10 +597,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         P->n_0 = (float)BPM.n0;
     }
     else {
-        P->n_0 = CREALF(bpmNPoint(n_mat, Nx / 2, Ny / 2, 0));
+        P->n_0 = CREALF(bpmNPoint(n_mat, bpmCenter(Nx, BPM.symx), bpmCenter(Ny, BPM.symy), 0));
     }
 
-    bpm_check_reference(io ? fp : NULL, k0, P->n_0, (BPM.n0 > 0) ? 0 : CIMAGF(bpmNPoint(n_mat, Nx / 2, Ny / 2, 0)));
+    bpm_check_reference(io ? fp : NULL, k0, P->n_0, (BPM.n0 > 0) ? 0 : CIMAGF(bpmNPoint(n_mat, bpmCenter(Nx, BPM.symx), bpmCenter(Ny, BPM.symy), 0)));
 
     // 位相・損失係数 d = -dz*k0
     P->d = (float)(-P->dz * k0);
@@ -784,7 +791,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             n_mat[m] = vw;
         }
         if (BPM.n0 <= 0) {
-            P->n_0 = CREALF(bpmNPoint(n_mat, Nx / 2, Ny / 2, 0));
+            P->n_0 = CREALF(bpmNPoint(n_mat, bpmCenter(Nx, BPM.symx), bpmCenter(Ny, BPM.symy), 0));
         }
         P->d  = (float)(-P->dz * k0);
         P->ax = -I * (float)(P->dz / (4 * P->dx * P->dx * k0 * P->n_0));
@@ -1595,11 +1602,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             // 中心行 / 中心列の強度と z ごとのスカラー推移を記録
             {
                 const long t = iz - P->iz_start;
-                const long row0 = (long)(P->Ny / 2) * P->Nx;
+                const long row0 = (long)bpmCenter(P->Ny, BPM.symy) * P->Nx;
                 for (long ix = 0; ix < P->Nx; ix++) {
                     Ixz[t * P->Nx + ix] = (float)inten(row0 + ix);
                 }
-                const long col0 = P->Nx / 2;
+                const long col0 = bpmCenter(Nx, BPM.symx);
                 for (long iy = 0; iy < P->Ny; iy++) {
                     Iyz[t * P->Ny + iy] = (float)inten(col0 + iy * P->Nx);
                 }
@@ -1734,12 +1741,12 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         // 中心行 / 中心列の強度と z ごとのスカラー推移を記録 (結果は E2 にある)
         {
             const long t = iz - P->iz_start;
-            const long row0 = (long)(P->Ny / 2) * P->Nx;
+            const long row0 = (long)bpmCenter(P->Ny, BPM.symy) * P->Nx;
             for (long ix = 0; ix < P->Nx; ix++) {
                 const floatcomplex e = P->E2[row0 + ix];
                 Ixz[t * P->Nx + ix] = (CREALF(e) * CREALF(e)) + (CIMAGF(e) * CIMAGF(e));
             }
-            const long col0 = P->Nx / 2;
+            const long col0 = bpmCenter(Nx, BPM.symx);
             for (long iy = 0; iy < P->Ny; iy++) {
                 const floatcomplex e = P->E2[col0 + iy * P->Nx];
                 Iyz[t * P->Ny + iy] = (CREALF(e) * CREALF(e)) + (CIMAGF(e) * CIMAGF(e));
@@ -1988,7 +1995,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataspace_id = H5Screate_simple(2, ixz_dims, NULL);
             dataset_id = H5Dcreate(field_group_id, "Ixz", H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, Ixz);
-            h5Annotate(dataset_id, "propagation map |E(x, y=Ny/2, z)|^2", "arb. unit",
+            h5Annotate(dataset_id, BPM.symy ? "propagation map |E(x, y=0, z)|^2 (next to the mirror plane)"
+                            : "propagation map |E(x, y=Ny/2, z)|^2", "arb. unit",
                        "z,x", "/trace/z /metadata/Xc");
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);
@@ -2000,7 +2008,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataspace_id = H5Screate_simple(2, iyz_dims, NULL);
             dataset_id = H5Dcreate(field_group_id, "Iyz", H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, Iyz);
-            h5Annotate(dataset_id, "propagation map |E(x=Nx/2, y, z)|^2", "arb. unit",
+            h5Annotate(dataset_id, BPM.symx ? "propagation map |E(x=0, y, z)|^2 (next to the mirror plane)"
+                            : "propagation map |E(x=Nx/2, y, z)|^2", "arb. unit",
                        "z,y", "/trace/z /metadata/Yc");
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);

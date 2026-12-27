@@ -311,6 +311,7 @@ if (WITH_CUDA)
 
             set(MPI_SOURCES2
                 ${CMAKE_SOURCE_DIR}/mpi/comm.c
+                ${CMAKE_SOURCE_DIR}/mpi/outputSurface.c
                 ${CMAKE_SOURCE_DIR}/mpi/setup_mpi.c
             )
 

@@ -1516,3 +1516,19 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
   上の件以外に不一致は無い。鏡映は広角・ベクトルで完全に一致 (モード計算を使う場合は 3e-8 以下)、近軸で float の丸め (1.9e-6 以下)。
   入れ替えの差は演算子の分離誤差 (`wideangle = 1` で約 1%、分離しない `wideangle = 2` で 1e-8) に収まる。
   鏡映での重ね合わせ励振は、奇モードの符号の決め方が鏡映で変わるため対象外
+
+# 第 39 回: 対称境界の中心断面と MPI 版の Surface
+
+- [x] **`symmetry` 使用時、伝搬マップと既定の参照屈折率が構造の中心ではなく半領域の中央から取られていた** ✅ 対応済み (CPU / CUDA)
+  - 場所: `sol/solve_bpm.cpp`、`cuda/solve_bpm.cu` (`bpmCenter`)、`tools/plot_ixz.py` (座標軸)
+  - 影響: `/field/Ixz` (`symmetry = y`) と `/field/Iyz` (`symmetry = x`) が軸から外れた断面になっていた。`refindex` を
+    省略すると参照屈折率がクラッドの値になり、全領域の計算 (コアの値) と結果が変わった。`plot_ixz.py` は半領域も原点中心で描いていた
+  - 対応内容: 対称境界がある軸では鏡像面に接するセル 0 を使う (全領域のセル N/2 と同じ位置)。描画は `/metadata/Xn`・`Yn` の座標を使う
+  - 検証: `tests/check_symmetry.py` を `refindex` 省略にして n_0 の一致と断面の位置の検査を追加 (修正前は 16 件すべて不合格)
+- [x] **MPI 版 (FDTD) の HDF5 の `Surface` が常に 0、`/metadata/NSurface` も 0 だった** ✅ 対応済み (`obpm_mpi` / `obpm_cuda_mpi`)
+  - 場所: `mpi/outputSurface.c` (新規)、`mpi/solve.c`、`cuda_mpi/solve.cu`、`src/mpi_Main.c`、`src/cuda_mpi_Main.cu`
+  - 原因: 閉曲面の電磁界は時間ループの後に計算するのに、ループの中で書いていた。`obpm.out` の値は正しかった
+  - 対応内容: 計算後にランク 0 が `/metadata/NSurface`・`/metadata/Surface` と、新しい `/metadata/SurfaceField`
+    (NFreq2 x NSurface x 6、複素数) へ書く。**中身が 0 だけの `/data<番号>/Surface` は廃止した**。「並列化する」という TODO も、
+    値がランク 0 にしか無いので不要になった
+  - 検証: `tools/check_mpi_ranks.py` の全分割で一致。CUDA + MPI 版は模擬実行で `obpm_mpi` と一致 (GPU 実機は未検証)
