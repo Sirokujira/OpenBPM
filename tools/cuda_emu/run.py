@@ -53,8 +53,9 @@ CASES = [
     ("fullvec_evdamp_frames", FV, (), ("evdamp = 0.1", "frames = 5 complex"), 1e-6),
     ("fullvec_tpa_sweep", FV, (), ("tpa = 3 100", "powersweep = 1 1000 3 log"), 1e-6),
     ("fullvec_modes_excite30", VM, ("polarization",), ("polarization = full 30",), 1e-6),
-    ("fullvec_mode1_excite90", VM, ("polarization", "modes"),
-     ("polarization = full 90", "modes = 1 excite"), 1e-6),
+    # 90 度ではモード 1 (x 偏波) との結合率が理論上 0 で、/trace/overlap が丸め誤差同士の比較になる
+    ("fullvec_mode1_excite60", VM, ("polarization", "modes"),
+     ("polarization = full 60", "modes = 1 excite"), 1e-6),
     ("fullvec_wa2_evdamp", VM, (), ("wideangle = 2", "evdamp = 0.1"), 1e-5),
     ("fullvec_uniform", FV, ("launch", "geometry = 3"), ("beam = 0.6e-6",), 1e-6),
     ("fullvec_sym_mode0", SY, (), ("modes = 2",), 1e-6),
