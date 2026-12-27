@@ -10,6 +10,7 @@ sol/solve_bpm.cpp の CUDA 版
 #include "obpm_prototype.h"
 
 #include "hdf5.h"
+#include <cmath>
 #define FILE_NAME "time_series_data.h5"
 // 光活性化関数曲線 (powersweep 指定時に出力)
 #define FN_activation "activation_curve.csv"
@@ -280,6 +281,13 @@ static void ripLoad(void)
 		}
 		ripNz = 1;
 	}
+	// 屈折率として使えない値 (0 以下・NaN・無限大) は、伝搬結果が NaN になる前に止める
+	for (size_t i = 0; i < (size_t)NN2 * ripNz; i++) {
+		if (!(ripN[i] > 0) || !(ripN[i] < 1e3f)) {
+			fprintf(stderr, "*** ripfile : invalid refractive index %g at element %zu in \"%s\"\n", ripN[i], i, path);
+			exit(1);
+		}
+	}
 }
 
 // セル中心の複素屈折率 : ripfile があればそれを、無ければ材料 ID から返す
@@ -348,6 +356,74 @@ static void bpmPmlAxis(const double *node, const double *cent, int N,
 		const std::complex<double> sp(1.0, -bpmPmlSigma(node[i + 1], lo, hi, Wpml, smax, symLow));
 		gm[i] = 1.0 / (sc * sm);
 		gp[i] = 1.0 / (sc * sp);
+	}
+}
+
+// ============================================================
+// テーパ / ツイストの座標変換
+//   z ステップでの格子点 (ix, iy) が参照する、入力断面上のセル (i0, j0) と双一次補間の
+//   重み (tx, ty) を求める (相似縮小 + 回転)。近軸カーネル (bpm/FDBPMpropagator) と同じ変換で、
+//   原点は領域中心、対称境界がある軸では鏡像面 (セル 0 の外側の面) とする。
+// ============================================================
+typedef struct {
+	double scale, c, s;     // 縮小率の逆数, 回転角の cos / sin
+	double x0, y0;          // 座標原点のセル番号
+} bpm_xform_t;
+
+static double bpmOrigin(int n, int sym)
+{
+	return sym ? -0.5 : ((n - 1) / 2.0);
+}
+
+static bpm_xform_t bpmXform(const struct parameters *P, long izr)
+{
+	bpm_xform_t X;
+	X.scale = 1.0 / (1.0 - (double)P->taperPerStep * izr);
+	X.c = cos(-(double)P->twistPerStep * izr);
+	X.s = sin(-(double)P->twistPerStep * izr);
+	X.x0 = bpmOrigin((int)P->Nx, BPM.symx);
+	X.y0 = bpmOrigin((int)P->Ny, BPM.symy);
+	return X;
+}
+
+static void bpmXformSource(const bpm_xform_t *X, const struct parameters *P, int ix, int iy,
+                           int *i0, int *j0, double *tx, double *ty)
+{
+	const double x = P->dx * (ix - X->x0);
+	const double y = P->dy * (iy - X->y0);
+	const double xs = X->scale * ((X->c * x) - (X->s * y));
+	const double ys = X->scale * ((X->s * x) + (X->c * y));
+	double fx = (xs / P->dx) + X->x0;
+	double fy = (ys / P->dy) + X->y0;
+	fx = MIN(MAX(0.0, fx), (P->Nx - 1) * (1.0 - 1e-7));
+	fy = MIN(MAX(0.0, fy), (P->Ny - 1) * (1.0 - 1e-7));
+	*i0 = (int)floor(fx);
+	*j0 = (int)floor(fy);
+	*tx = fx - *i0;
+	*ty = fy - *j0;
+}
+
+// スライス iz の TPA 係数 β [m/W] を beta[ix + Nx*iy] へ格納する (ids は作業配列)。
+// β は材料 ID から決まり、テーパ / ツイストでは屈折率と同じ座標変換で入力断面を参照する
+static void bpmBetaSlice(float *beta, id_t *ids, const double *tpa_mat, const struct parameters *P, int64_t iz)
+{
+	const int xform = (P->taperPerStep != 0.0f) || (P->twistPerStep != 0.0f);
+	bpmIdSlice(ids, xform ? P->iz_start : iz);
+	const bpm_xform_t X = bpmXform(P, (long)(iz - P->iz_start));
+	for (int iy = 0; iy < Ny; iy++) {
+		for (int ix = 0; ix < Nx; ix++) {
+			const long index = ((long)Nx * iy) + ix;
+			if (!xform) {
+				beta[index] = (float)tpa_mat[ids[index]];
+				continue;
+			}
+			int i0, j0;
+			double tx, ty;
+			bpmXformSource(&X, P, ix, iy, &i0, &j0, &tx, &ty);
+			const id_t *q = &ids[i0 + ((long)j0 * Nx)];
+			beta[index] = (float)(((1 - ty) * (((1 - tx) * tpa_mat[q[0]])  + (tx * tpa_mat[q[1]])))
+			                     + (ty * (((1 - tx) * tpa_mat[q[Nx]]) + (tx * tpa_mat[q[Nx + 1]]))));
+		}
 	}
 }
 
@@ -481,20 +557,9 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	{
 		const double omega = 2 * PI * SPEED_OF_LIGHT / lambda;
 		for (int64_t m = 0; m < NMaterial; m++) {
-			double epsr, sgm;
-			if (Material[m].type == 2) {
-				// 分散性材料は einf で近似 (BPM の単一波長計算)
-				epsr = Material[m].einf;
-				sgm  = 0;
-			}
-			else {
-				epsr = Material[m].epsr;
-				sgm  = Material[m].esgm;
-			}
-			if (epsr <= 0) epsr = 1;  // PEC 等は BPM では真空扱い
-			const double s = sgm / (omega * EPS0);
-			const double mag = sqrt((epsr * epsr) + (s * s));
-			floatcomplex v = {(float)sqrt((mag + epsr) / 2), (float)sqrt((mag - epsr) / 2)};
+			double nr, ni;
+			bpm_material_index(m, omega, &nr, &ni);   // 導電率・分散を含む (sol/setup.c)
+			floatcomplex v = {(float)nr, (float)ni};
 			n_mat[m] = v;
 		}
 	}
@@ -535,6 +600,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	else {
 		P->n_0 = CREALF(bpmNPoint(n_mat, Nx / 2, Ny / 2, 0));
 	}
+
+	if (iwl == 0) bpm_check_reference(io ? fp : NULL, k0, P->n_0, (BPM.n0 > 0) ? 0 : CIMAGF(bpmNPoint(n_mat, Nx / 2, Ny / 2, 0)));
 
 	// 位相・損失係数 d = -dz*k0
 	P->d = (float)(-P->dz * k0);
@@ -1299,6 +1366,11 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 
 	// HDF5ファイルの作成
 	file_id = H5Fcreate(FILE_NAME, H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+	if (file_id < 0) {
+		fprintf(stdout, "*** file %s open error.\n", FILE_NAME);
+		if (io) fprintf(fp, "*** file %s open error.\n", FILE_NAME);
+		exit(1);
+	}
 
 	// ルート属性 : このファイルが BPM (定常解法) の出力であり、系列の独立変数が
 	// 時間ではなく z であることを宣言する (CPU 版 sol/solve_bpm.cpp と同一)。
@@ -1422,29 +1494,18 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			// このスライスの複素比誘電率 (n_mat は損失を +imag で保持 -> 物理符号 n = nr - i*ni)
 			// テーパ/ツイスト指定時は入力断面を座標変換 (相似縮小 + 回転) して参照する
 			// (CPU 版 sol/solve_bpm.cpp と同一の変換式)
-			const long izr = iz - P->iz_start;
-			const double xfScale = 1.0 / (1.0 - (double)P->taperPerStep * izr);
-			const double xfCos = cos(-(double)P->twistPerStep * izr);
-			const double xfSin = sin(-(double)P->twistPerStep * izr);
+			const bpm_xform_t X = bpmXform(P, iz - P->iz_start);
 			bpmNSlice(bpmNZ, n_mat, iz);            // 現スライスの屈折率 (n2 が参照)
-			if (haveTpa) bpmIdSlice(bpmIdZ, iz);    // TPA の β は材料 ID から決まる
+			if (haveTpa) bpmBetaSlice(betaSlice, bpmIdZ, tpa_mat, P, iz);
 			for (int iy = 0; iy < Ny; iy++) {
 				for (int ix = 0; ix < Nx; ix++) {
 					long index = (long)(Nx * iy) + ix;
 					double nr, nimag;
 					if (xform) {
-						const double x = P->dx * (ix - (Nx - 1) / 2.0);
-						const double y = P->dy * (iy - (Ny - 1) / 2.0);
-						const double xs = xfScale * ((xfCos * x) - (xfSin * y));
-						const double ys = xfScale * ((xfSin * x) + (xfCos * y));
-						double fx = (xs / P->dx) + ((Nx - 1) / 2.0);
-						double fy = (ys / P->dy) + ((Ny - 1) / 2.0);
-						fx = MIN(MAX(0.0, fx), (Nx - 1) * (1.0 - 1e-7));
-						fy = MIN(MAX(0.0, fy), (Ny - 1) * (1.0 - 1e-7));
-						const int i0 = (int)floor(fx);
-						const int j0 = (int)floor(fy);
-						const double tx = fx - i0;
-						const double ty = fy - j0;
+						// 出力格子点に対応する入力断面上の位置を双一次補間で取得
+						int i0, j0;
+						double tx, ty;
+						bpmXformSource(&X, P, ix, iy, &i0, &j0, &tx, &ty);
 						const floatcomplex n00 = bpmNIn[i0     + ((long)j0       * Nx)];
 						const floatcomplex n10 = bpmNIn[i0 + 1 + ((long)j0       * Nx)];
 						const floatcomplex n01 = bpmNIn[i0     + ((long)(j0 + 1) * Nx)];
@@ -1459,9 +1520,13 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 						nr    = CREALF(nm);
 						nimag = CIMAGF(nm);
 					}
+					if (iz == P->iz_end - 1) {   // 出力する屈折率 (曲げの等価屈折率は含めない, 近軸カーネルと同じ)
+						floatcomplex v = {(float)nr, (float)nimag};
+						P->n_out[index] = v;
+					}
 					if (bend) {
-						const double x = P->dx * (ix - (Nx - 1) / 2.0);
-						const double y = P->dy * (iy - (Ny - 1) / 2.0);
+						const double x = P->dx * (ix - bpmOrigin(Nx, BPM.symx));
+						const double y = P->dy * (iy - bpmOrigin(Ny, BPM.symy));
 						const double xb = x * cosB + y * sinB;
 						nr = nr * (1.0 - nr * nr * xb * BPM.rho_e / (2.0 * BPM.RoC))
 						        * exp(xb / BPM.RoC);
@@ -1478,11 +1543,6 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 
 			// TPA (二光子吸収) : E *= exp(-(beta/2)*I*dz) をデバイス上で適用
 			if (haveTpa) {
-				for (int iy = 0; iy < Ny; iy++) {
-					for (int ix = 0; ix < Nx; ix++) {
-						betaSlice[(long)(Nx * iy) + ix] = (float)tpa_mat[bpmIdZ[(long)(Nx * iy) + ix]];
-					}
-				}
 				wabpm_gpu_tpa(G, betaSlice, Dz);
 			}
 
@@ -1571,13 +1631,6 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 				fprintf(stdout, "%s\n", str);
 			}
 		}
-		bpmNSlice(bpmNZ, n_mat, P->iz_end - 1);
-		for (int iy = 0; iy < Ny; iy++) {
-			for (int ix = 0; ix < Nx; ix++) {
-				long index = (long)(Nx * iy) + ix;
-				P->n_out[index] = bpmNZ[index];
-			}
-		}
 		wabpm_gpu_destroy(G);
 		free(Ed);
 		free(n2);
@@ -1629,12 +1682,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		// 電力簿記 precisePower も同率で減らす (CPU 版と同一の手順)
 		if (haveTpa) {
 			updatePrecisePower<<<1, 1>>>(P_dev);  // 係留中の precisePowerDiff を先に確定する
-			bpmIdSlice(bpmIdZ, iz);
-			for (int iy = 0; iy < P->Ny; iy++) {
-				for (int ix = 0; ix < P->Nx; ix++) {
-					betaSlice[(long)(P->Nx * iy) + ix] = (float)tpa_mat[bpmIdZ[(long)(P->Nx * iy) + ix]];
-				}
-			}
+			bpmBetaSlice(betaSlice, bpmIdZ, tpa_mat, P, iz);
 			CUDA_CHECK(cudaMemcpy(d_beta, betaSlice, (size_t)P->Nx * P->Ny * sizeof(float), cudaMemcpyHostToDevice));
 			CUDA_CHECK(cudaMemset(d_sums, 0, 2 * sizeof(double)));
 			applyTPA<<<tpaNb, tpaTpb>>>(P_dev, d_beta, Dz, d_sums);
@@ -1793,6 +1841,11 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 				(long)(P->iz_end - P->iz_start), P->precisePower);
 		fprintf(fp,     "%s\n", str);
 		fprintf(stdout, "%s\n", str);
+		if (!std::isfinite(P->precisePower)) {
+			sprintf(str, "*** warning : the output power is not finite. The field has diverged or the input is invalid.");
+			fprintf(fp,     "%s\n", str);
+			fprintf(stdout, "%s\n", str);
+		}
 		fflush(fp);
 		fflush(stdout);
 	}
@@ -2170,6 +2223,11 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	H5Gclose(metadata_group_id);
 
 	status = H5Fclose(file_id);
+	if (status < 0) {   // ディスクの空き不足など。壊れたファイルを正常終了と見せない
+		fprintf(stdout, "*** file %s write error.\n", FILE_NAME);
+		if (io) fprintf(fp, "*** file %s write error.\n", FILE_NAME);
+		exit(1);
+	}
 
 	// ホスト側バッファの解放 (E2/Eyx/b はデバイス側のみで retrieveAndFreeDeviceStructs が解放済み)
 	free(P->E1);

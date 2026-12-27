@@ -92,6 +92,11 @@ int post_data(FILE *fp)
 		// skip a empty line
 		if (strlen(strline) <= 1) continue;
 
+		// BOM (UTF-8) を読み飛ばす (sol/input_data.c と同じ)
+		if ((nline == 0) && !strncmp(strline, "\xEF\xBB\xBF", 3)) {
+			memmove(strline, strline + 3, strlen(strline + 3) + 1);
+		}
+
 		// skip a comment line
 		if (strline[0] == '#') continue;
 

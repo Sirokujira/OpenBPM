@@ -19,7 +19,7 @@ OpenFDTD-X (GUI) から QProcess で起動される処理カーネルでもあ�
 # ビルドタイプ未指定時は Release (最適化あり) が既定。デバッグは -DCMAKE_BUILD_TYPE=Debug
 cmake -S . -B build -DWITH_CUDA=OFF -DWITH_MPI=OFF -DWITH_TESTS=ON
 cmake --build build -j
-ctest --test-dir build --output-on-failure   # 解析解との比較検証 (13本、要 h5py/numpy)
+ctest --test-dir build --output-on-failure   # 解析解との比較検証 (16本、要 h5py/numpy)
 ```
 
 ```sh
@@ -48,7 +48,7 @@ python3 tools/plot_ixz.py time_series_data.h5
   `obpm_mpi` / `obpm_cuda_mpi` は **FDTD ソルバーであり BPM ではない**。
   HDF5 は全ランクの集団書き込みで、分割の仕方に依らず 1 ランクと同じ全体配列になる
   (各セルは担当ランクだけが 1 回書く。`obpm.out` 用の `comm_near3d` も同じ分担)。
-  通信・出力を変えたら `python3 tools/check_mpi_ranks.py --bin <obpm_mpi>` を実行する
+  通信・出力・入射波を変えたら `python3 tools/check_mpi_ranks.py --bin <obpm_mpi>` を実行する
   (CI の build-mpi でも実行)。CUDA 13 では
   `-DCMAKE_CUDA_ARCHITECTURES=<実機>` を渡す (既定は nvcc 13 以降 75)
 
@@ -67,7 +67,7 @@ python3 tools/plot_ixz.py time_series_data.h5
 | `include/` | ヘッダ。グローバル状態は `obpm.h` (EXTERN パターン)、BPM API は `include/bpm/` |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `mpi/`, `cuda_mpi/` | MPI 版 (FDTD のみ、BPM 未対応) |
-| `tests/` | ctest 13 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引 / 不均一メッシュ / 励振の偏波角) |
+| `tests/` | ctest 16 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引 / 不均一メッシュ / 励振の偏波角 / 分散性材料 / 対称境界 / 入力の検査) |
 | `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`)・MPI の分割検証 (`check_mpi_ranks.py`) |
 | `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、`--mpi` で CUDA + MPI 版、Linux + gcc) |
 | `data/` | OpenFDTD 形式 (.ofd) のサンプル入力。理論値との比較ポイントをコメントに記載 |

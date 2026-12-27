@@ -89,7 +89,10 @@ static void args(int argc, char *argv[],
 			*prompt = 1;
 		}
 		else if (!strcmp(*argv, "-out")) {
-			argc--;
+			if (--argc == 0) {
+				printf("%s\n", usage);
+				exit(1);
+			}
 			strcpy(fn_out, *++argv);
 		}
 		else if (!strcmp(*argv, "--help")) {
@@ -99,6 +102,9 @@ static void args(int argc, char *argv[],
 		else if (!strcmp(*argv, "--version")) {
 			printf("%s Ver.%d.%d.%d\n", PROGRAM, VERSION_MAJOR, VERSION_MINOR, VERSION_BUILD);
 			exit(0);
+		}
+		else if ((*argv)[0] == '-') {
+			printf("*** warning : unknown option %s is ignored.\n", *argv);
 		}
 		else {
 			strcpy(fn_in, *argv);

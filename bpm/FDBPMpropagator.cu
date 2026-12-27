@@ -92,6 +92,8 @@ static floatcomplex ayp_of(struct parameters *P, long iy) {
 __global__
 void substep1a(struct parameters *P_global) {
   // Explicit part of substep 1 out of 2
+  // 反対称境界 (AntiSymmetry) の鏡像面は、対称境界と同じくセル 0 の外側の面 (ix = -1/2) に置く
+  // (E[-1] = -E[0])。上流はセル 0 自体を節 (E = 0) とするが、本ソルバーの格子はセル中心なので半セルずれる
 
   __shared__ char Pdummy[sizeof(struct parameters)];
   struct parameters *P = (struct parameters *)Pdummy;
@@ -116,9 +118,11 @@ void substep1a(struct parameters *P_global) {
       long i = ix + iy*P->Nx;
       tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] = P->E1[i];
       if(ix != 0                                 ) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] += (P->E1[i-1]     - P->E1[i])*axm_of(P,ix);
-      if(ix != P->Nx-1 && (!yAntiSymm || ix != 0)) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] += (P->E1[i+1]     - P->E1[i])*axp_of(P,ix);
+      if(ix == 0 && yAntiSymm                    ) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] -= P->E1[i]*axm_of(P,ix)*2.0f;
+      if(ix != P->Nx-1                           ) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] += (P->E1[i+1]     - P->E1[i])*axp_of(P,ix);
       if(iy != 0                                 ) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] += (P->E1[i-P->Nx] - P->E1[i])*aym_of(P,iy)*2;
-      if(iy != P->Ny-1 && (!xAntiSymm || iy != 0)) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] += (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy)*2;
+      if(iy == 0 && xAntiSymm                    ) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] -= P->E1[i]*aym_of(P,iy)*4.0f;
+      if(iy != P->Ny-1                           ) tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] += (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy)*2;
     }
     __syncthreads();
     // Save transposed xy -> yx
@@ -141,19 +145,19 @@ void substep1b(struct parameters *P_global) {
   for(long iy=threadNum;iy<P->Ny;iy+=gridDim.x*blockDim.x*blockDim.y){
     for(long ix=0; ix<P->Nx; ix++) {
       long i = iy + ix*P->Ny;
-      if     (ix == 0 && yAntiSymm) P->b[i] = 1;
+      if     (ix == 0 && yAntiSymm) P->b[i] = 1 + axm_of(P,ix)*2.0f + axp_of(P,ix);
       else if(ix == 0             ) P->b[i] = 1 + axp_of(P,ix);
       else if(ix < P->Nx-1        ) P->b[i] = 1 + axm_of(P,ix) + axp_of(P,ix);
       else                          P->b[i] = 1 + axm_of(P,ix);
 
       if(ix > 0) {
         floatcomplex w   = -axm_of(P,ix)/P->b[i-P->Ny];
-        P->b[i]         += w*(ix == 1 && yAntiSymm? 0: axp_of(P,ix-1));
+        P->b[i]         += w*axp_of(P,ix-1);
         P->Eyx[i]       -= w*P->Eyx[i-P->Ny];
       }
     }
 
-    for(long ix=P->Nx-1; ix>=0 + yAntiSymm; ix--) {
+    for(long ix=P->Nx-1; ix>=0; ix--) {
       long i = iy + ix*P->Ny;
       P->Eyx[i] = (P->Eyx[i] + (ix == P->Nx-1? 0: axp_of(P,ix)*P->Eyx[i+P->Ny]))/P->b[i];
     }
@@ -191,7 +195,8 @@ void substep2a(struct parameters *P_global) {
 
       floatcomplex deltaE = 0;
       if(iy != 0                                 ) deltaE -= (P->E1[i-P->Nx] - P->E1[i])*aym_of(P,iy);
-      if(iy != P->Ny-1 && (!xAntiSymm || iy != 0)) deltaE -= (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy);
+      if(iy == 0 && xAntiSymm                    ) deltaE += P->E1[i]*aym_of(P,iy)*2.0f;
+      if(iy != P->Ny-1                           ) deltaE -= (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy);
       P->E2[i] = tile[threadIdx.x + threadIdx.y*(TILE_DIM+1)] + deltaE;
     }
   }
@@ -210,19 +215,19 @@ void substep2b(struct parameters *P_global) {
   for(long ix=threadNum;ix<P->Nx;ix+=gridDim.x*blockDim.x*blockDim.y) {
     for(long iy=0; iy<P->Ny; iy++) {
       long i = ix + iy*P->Nx;
-      if     (iy == 0 && xAntiSymm) P->b[i] = 1          ;
+      if     (iy == 0 && xAntiSymm) P->b[i] = 1 + aym_of(P,iy)*2.0f + ayp_of(P,iy);
       else if(iy == 0             ) P->b[i] = 1 + ayp_of(P,iy);
       else if(iy < P->Ny-1        ) P->b[i] = 1 + aym_of(P,iy) + ayp_of(P,iy);
       else                          P->b[i] = 1 + aym_of(P,iy);
 
       if(iy > 0) {
         floatcomplex w   = -aym_of(P,iy)/P->b[i-P->Nx];
-        P->b[i]         += w*(iy == 1 && xAntiSymm? 0: ayp_of(P,iy-1));
+        P->b[i]         += w*ayp_of(P,iy-1);
         P->E2[i]        -= w*P->E2[i-P->Nx];
       }
     }
 
-    for(long iy=P->Ny-1; iy>=0 + xAntiSymm; iy--) {
+    for(long iy=P->Ny-1; iy>=0; iy--) {
       long i = ix + iy*P->Nx;
       P->E2[i] = (P->E2[i] + (iy == P->Ny-1? 0: ayp_of(P,iy)*P->E2[i+P->Nx]))/P->b[i];
       EfieldPowerThread += sqrf(CREALF(P->E2[i])) + sqrf(CIMAGF(P->E2[i]));
@@ -249,18 +254,21 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   float fieldCorrection = sqrtf((float)P->precisePower/P->EfieldPower);
   float cosvalue = cosf(-P->twistPerStep*iz); // Minus is because we go from the rotated frame to the source frame
   float sinvalue = sinf(-P->twistPerStep*iz);
+  // 座標原点のセル番号 : 領域中心。対称境界がある軸では鏡像面 (セル 0 の外側の面)
+  const float ix0 = (P->ySymmetry == 0) ? (P->Nx - 1)/2.0f : -0.5f;
+  const float iy0 = (P->xSymmetry == 0) ? (P->Ny - 1)/2.0f : -0.5f;
   float scaling = 1/(1 - P->taperPerStep*iz); // Take reciprocal because we go from scaled frame to unscaled frame
   for(long i=threadNum;i<P->Nx*P->Ny;i+=gridDim.x*blockDim.x*blockDim.y) {
     long ix = i%P->Nx;
-    float x = P->dx*(ix - (P->Nx-1)/2.0f*(P->ySymmetry == 0));
+    float x = P->dx*(ix - ix0);
     long iy = i/P->Nx;
-    float y = P->dy*(iy - (P->Ny-1)/2.0f*(P->xSymmetry == 0));
+    float y = P->dy*(iy - iy0);
     floatcomplex n = 0;
     if(P->taperPerStep || P->twistPerStep) { // Rotate, scale, interpolate. If we are tapering or twisting, we know that the RIP is 2D
       float x_src = scaling*(cosvalue*x - sinvalue*y);
       float y_src = scaling*(sinvalue*x + cosvalue*y);
-      float ix_src = MIN(MAX(0.0f,x_src/P->dx + (P->Nx - 1)/2.0f*(P->ySymmetry == 0)),(P->Nx - 1)*(1-FLT_EPSILON)); // Fractional index, coerced to be within the source window
-      float iy_src = MIN(MAX(0.0f,y_src/P->dy + (P->Ny - 1)/2.0f*(P->xSymmetry == 0)),(P->Ny - 1)*(1-FLT_EPSILON));
+      float ix_src = MIN(MAX(0.0f,x_src/P->dx + ix0),(P->Nx - 1)*(1-FLT_EPSILON)); // Fractional index, coerced to be within the source window
+      float iy_src = MIN(MAX(0.0f,y_src/P->dy + iy0),(P->Ny - 1)*(1-FLT_EPSILON));
       long ix_low = (long)FLOORF(ix_src);
       long iy_low = (long)FLOORF(iy_src);
       float ix_frac = ix_src - FLOORF(ix_src);

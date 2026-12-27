@@ -10,6 +10,8 @@ tools/cuda_emu/run.py --mpi が、CUDA + MPI 版の模擬実行と CPU 版の比
   - time_series_data.h5 の全データセット (相対差 1e-12 以下。集約の丸めだけを許す)
   - obpm.out の近傍界 E / H (float。ビット一致)。ランク 0 に集める経路 (comm_near3d) の確認
   - 正常終了 (ハングは時間切れとして検出する)
+あわせて平面波入射では、領域と物体を z に 0.5m 平行移動しても近傍界が変わらないことを確認する
+(入射パルスの出発点が領域の位置から決まっていないと、結果が座標原点の取り方に依存する)。
 """
 import argparse
 import os
@@ -36,6 +38,22 @@ CASES = [
     ("planewave", [("feed = Z 0 0 0 1 0 50", "planewave = 60 30 1")], ["3 1 1", "2 2 2"]),
     ("pbc", [("feed = Z 0 0 0 1 0 50", "planewave = 0 0 1"), ("abc = 0", "abc = 0\npbc = 1 1 0")], ["3 1 1", "2 2 2"]),
 ]
+
+
+SHIFT = "z + 0.5m"
+TOL_SHIFT = 1e-5    # 座標の値が変わるので float の丸めの分だけは許す
+
+
+def shift_z(text):
+    """zmesh / geometry / point の z 座標をすべて 0.5m ずらす"""
+    out = []
+    for line in text.split("\n"):
+        t = line.split()
+        z = {"zmesh": range(2, len(t), 2), "geometry": (8, 9), "point": (5,)}.get(t[0] if t else "", ())
+        for i in z:
+            t[i] = repr(float(t[i]) + 0.5)
+        out.append(" ".join(t))
+    return "\n".join(out)
 
 
 def load(d):
@@ -103,16 +121,19 @@ def main():
             assert n == 1, old
         ref = None
         runs = [("1 1 1", exe)] + [(sp, exe) for sp in splits]
+        if name == "planewave" and not args.ref_bin:
+            runs.append((SHIFT, exe))
         if args.ref_bin:
             runs.insert(0, ("1 1 1", os.path.abspath(args.ref_bin)))
         for irun, (sp, prog) in enumerate(runs):
-            d = os.path.join(args.work, name + "_" + ("ref" if irun == 0 else sp.replace(" ", "x")))
+            d = os.path.join(args.work, name + "_" + ("ref" if irun == 0 else ("shift" if sp == SHIFT else sp.replace(" ", "x"))))
             shutil.rmtree(d, ignore_errors=True)
             os.makedirs(d)
             with open(os.path.join(d, "in.ofd"), "w", encoding="utf-8") as f:
-                f.write(text)
-            np_ = int(np.prod([int(v) for v in sp.split()]))
-            cmd = ["mpirun", "--oversubscribe", "-n", str(np_), prog, "-p", *sp.split(), "in.ofd"]
+                f.write(shift_z(text) if sp == SHIFT else text)
+            split = "1 1 1" if sp == SHIFT else sp
+            np_ = int(np.prod([int(v) for v in split.split()]))
+            cmd = ["mpirun", "--oversubscribe", "-n", str(np_), prog, "-p", *split.split(), "in.ofd"]
             if irun or not args.ref_bin:
                 cmd[-1:-1] = args.opts.split()
             try:
@@ -126,6 +147,9 @@ def main():
                     ref = cur
                     e = np.abs(cur[1]).max()
                     ok, why = bool(0 < e < np.inf), f"基準 (近傍界の最大 {e:.4g})"
+                elif sp == SHIFT:
+                    n = near_diff(ref[1], cur[1])
+                    ok, why = n <= TOL_SHIFT, f"平行移動による近傍界の差 {n:.1e}"
                 else:
                     w, k = compare(ref[0], cur[0])
                     n = near_diff(ref[1], cur[1])      # 同じ実装どうしならビット一致を求める

@@ -681,6 +681,28 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --ofd "${CMAKE_SOURCE_DIR}/data/sample/vector_modes.ofd"
                          --workdir "${CMAKE_BINARY_DIR}/excite_angle_test")
+
+        # 分散性材料 : 透過率と neff を解析解と比較する
+        add_test(NAME dispersive_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_dispersive.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --ofd "${CMAKE_SOURCE_DIR}/data/sample/dispersive_drude.ofd"
+                         --workdir "${CMAKE_BINARY_DIR}/dispersive_test")
+
+        # 対称境界 : 半領域の計算が全領域と一致すること (一様 / テーパ)。TPA の領域がテーパに追従すること
+        add_test(NAME symmetry_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_symmetry.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/symmetry_test")
+
+        # 入力の書き間違い : エラーか警告になること (黙って読み違えない)
+        add_test(NAME input_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_input.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/input_test")
     endif()
 endif()
 

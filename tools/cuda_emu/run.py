@@ -41,8 +41,9 @@ WIRE = [(r"^([xy]mesh = \S+) (?:80|40) ", r"\1 50 "), (r"^zmesh = 0 (?:200 20e-6
         (r" 0 (?:20|5)e-6$", " 0 1.2e-6")]
 FIBER = [(r"^zmesh = 0 200 200e-6$", "zmesh = 0 12 12e-6"), (r" 0 200e-6$", " 0 12e-6")]
 FV, VM, FB, SY = "fullvec_nanowire.ofd", "vector_modes.ofd", "fiber.ofd", "fullvec_symmetry.ofd"
-NU = "nonuniform_mesh.ofd"
-EDIT = {FB: FIBER, NU: [(r"^ymesh = -20e-6 80 20e-6$", "ymesh = -20e-6 20 20e-6")]}   # 他は WIRE
+NU, DR = "nonuniform_mesh.ofd", "dispersive_drude.ofd"
+EDIT = {FB: FIBER, NU: [(r"^ymesh = -20e-6 80 20e-6$", "ymesh = -20e-6 20 20e-6")],
+        DR: [(r"^([xy]mesh = \S+) 80 ", r"\1 40 "), (r"^zmesh = 0 100 ", "zmesh = 0 10 ")]}   # 他は WIRE
 CASES = [
     ("fullvec_mode0", FV, (), (), 1e-6),
     ("fullvec_angle30", FV, ("polarization",), ("polarization = full 30",), 1e-6),
@@ -69,12 +70,17 @@ CASES = [
      ("polarization = x", "wideangle = 2", "evdamp = 0.05"), 1e-5),
     ("semivec_evdamp", FV, ("polarization",), ("polarization = y", "evdamp = 0.05"), 1e-6),
     ("nonuniform_mesh", NU, (), (), 1e-4),
+    ("dispersive_sweep", DR, (), (), 1e-4),
     ("paraxial_scalar", FB, (), (), 1e-4),
     ("paraxial_pml", FB, (), ("pml = 3e-6", "beamtilt = 40"), 1e-4),
     ("paraxial_frames", FB, (), ("frames = 5 complex",), 1e-4),
     ("paraxial_tpa_sweep", FB, (), ("tpa = 3 1e4", "powersweep = 1 1000 3 log"), 1e-4),
     ("paraxial_modes_bend", FB, (), ("modes = 2 excite", "bend = 5e-3"), 1e-4),
     ("paraxial_taper_twist", FB, (), ("twist = 1e4", "taper = 0.9"), 1e-4),
+    ("paraxial_sym_taper_tpa", FB, (),
+     ("symmetry = x anti", "symmetry = y sym", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
+    ("scalar_wa_sym_taper_tpa", FB, (),
+     ("symmetry = x anti", "wideangle = 1", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
 ]
 
 
@@ -201,11 +207,23 @@ def compare(pa, pb):
             if d > worst:
                 worst, name = d, k
     # ログの出力電力 (HDF5 とは別に集計している)
-    p = [float(re.search(r"output power = (\S+)", open(os.path.join(os.path.dirname(f), "obpm.log")).read())[1])
-         for f in (pa, pb)]
-    d = abs(p[0] - p[1]) / max(abs(p[0]), 1e-300)
-    if d > worst or np.isnan(d):
-        worst, name = d if d == d else float("inf"), "ログの output power"
+    dirs = [os.path.dirname(f) for f in (pa, pb)]
+    # 波長掃引では CUDA 版は波長ごと、CPU 版は最終波長だけをログに書くので、最後の値を比べる
+    vals = [("ログの output power", *[
+        np.array([float(re.findall(r"output power = (\S+)", open(os.path.join(d, "obpm.log")).read())[-1])])
+        for d in dirs])]
+    for csv in ("spectrum.csv", "activation_curve.csv"):    # 全波長 / 全入力パワーの結果
+        f = [os.path.join(d, csv) for d in dirs]
+        if any(map(os.path.exists, f)):
+            t = [np.loadtxt(x, delimiter=",", skiprows=1, ndmin=2) if os.path.exists(x) else np.zeros((0, 0))
+                 for x in f]
+            vals.append((csv, *t))
+    for key, x, y in vals:
+        if x.shape != y.shape:
+            return float("inf"), f"{key} (形が違う)", n
+        d = np.max(np.abs(x - y) / np.maximum(np.abs(x), 1e-300))
+        if not d <= worst:
+            worst, name = d if d == d else float("inf"), key
     return worst, name, n
 
 

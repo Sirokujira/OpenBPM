@@ -79,6 +79,12 @@ int main(int argc, char *argv[])
 		info_gpu(fp_log, device, GPU, UM);
 	}
 
+	// 入力の警告 (画面には input_data が出力済み)
+	if (io && (InputWarn[0] != '\0')) {
+		fputs(InputWarn, fp_log);
+		fflush(fp_log);
+	}
+
 	// plot geometry 3d and exit
 	if (io && Plot3dGeom) {
 		plot3dGeom();
@@ -133,7 +139,11 @@ int main(int argc, char *argv[])
 			}
 			if (!ierr) {
 				writeout(fp_out);
-				fclose(fp_out);
+				const int werr = ferror(fp_out);
+				if ((fclose(fp_out) != 0) || werr) {   // ディスクの空き不足など
+					printf("*** file %s write error.\n", fn_out);
+					ierr = 1;
+				}
 			}
 		}
 	}
@@ -209,7 +219,10 @@ static void args(int argc, char *argv[],
 			*fdtd_out = 0;
 		}
 		else if (!strcmp(*argv, "-out")) {
-			argc--;
+			if (--argc == 0) {
+				printf("%s\n", usage);
+				exit(1);
+			}
 			strcpy(fn_out, *++argv);
 		}
 		else if (!strcmp(*argv, "--help")) {
@@ -219,6 +232,9 @@ static void args(int argc, char *argv[],
 		else if (!strcmp(*argv, "--version")) {
 			printf("%s Ver.%d.%d.%d\n", PROGRAM, VERSION_MAJOR, VERSION_MINOR, VERSION_BUILD);
 			exit(0);
+		}
+		else if ((*argv)[0] == '-') {
+			printf("*** warning : unknown option %s is ignored.\n", *argv);
 		}
 		else {
 			strcpy(fn_in, *argv);

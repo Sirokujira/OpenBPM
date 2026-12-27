@@ -99,6 +99,8 @@ extern void        setupPmlHz(int);
 extern void        setupSize(int, int, int, int);
 extern void        setup_cells(int, int, int, int *, int *, int *);
 extern void        setup_uniform_mesh(void);
+extern void        bpm_material_index(int64_t, double, double *, double *);
+extern void        bpm_check_reference(FILE *, double, double, double);
 extern void        setup_center(void);
 extern void        setup_geomline3d(void);
 extern void        setup_farfield(void);

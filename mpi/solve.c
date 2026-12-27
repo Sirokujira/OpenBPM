@@ -42,6 +42,10 @@ void solve(int io, double *tdft, FILE *fp)
     // HDF5ファイルの作成 (MPI対応)
     file_id = H5Fcreate(FILE_NAME, H5F_ACC_TRUNC, H5P_DEFAULT, plist_id);
     H5Pclose(plist_id);
+    if (file_id < 0) {
+        fprintf(stderr, "*** file %s open error.\n", FILE_NAME);
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
 
     /* ── 並列 HDF5 書き込み用のグローバル添字パラメータ ──────────────
        局所配列は袖 (halo/PML) を含む [iMin-l, iMax+l] を覆い、NA(i,j,k) で

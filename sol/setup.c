@@ -174,6 +174,58 @@ double factorMur(double d, id_t m)
 }
 
 
+// 材料 m の角周波数 omega での複素屈折率 n = nr - i*ni (ni > 0 が損失)。CPU / CUDA の BPM で共用
+//   type 1 : eps = epsr - i*esgm/(omega*eps0)
+//   type 2 : eps = einf + ae/(i*omega) + be/(ce + i*omega)
+//            FDTD の感受率 chi(t) = ae + be*exp(-ce*t) (setupDispersion.c) の exp(+i*omega*t) での周波数応答
+void bpm_material_index(int64_t m, double omega, double *nr, double *ni)
+{
+	double epsr, s;
+	if (Material[m].type == 2) {
+		const double ae = Material[m].ae;
+		const double be = Material[m].be;
+		const double ce = Material[m].ce;
+		const double den = (ce * ce) + (omega * omega);
+		epsr = Material[m].einf + (be * ce / den);
+		s = (ae / omega) + (be * omega / den);
+	}
+	else {
+		epsr = Material[m].epsr;
+		s = Material[m].esgm / (omega * EPS0);
+	}
+	const double mag = sqrt((epsr * epsr) + (s * s));
+	*nr = sqrt((mag + epsr) / 2);
+	*ni = copysign(sqrt((mag - epsr) / 2), s);
+}
+
+
+// 参照屈折率 n0 と入射ビームの傾きが計算に使える値かを確認し、使えなければ警告する (CPU / CUDA の BPM で共用)
+//   k0 : 真空の波数, ni : n0 を材料から決めたときの虚部 (refindex 指定時は 0), fp : ログ (無ければ NULL)
+void bpm_check_reference(FILE *fp, double k0, double n0, double ni)
+{
+	char str[BUFSIZ];
+
+	if (ni > 0.1 * n0) {
+		snprintf(str, sizeof(str), "*** warning : refindex is omitted and the material at the center of the domain is"
+		         " strongly absorbing (n = %.4f - %.4fi), so n_0 = %.4f is not a meaningful reference."
+		         " Specify 'refindex' (e.g. the index of the surrounding medium).", n0, ni, n0);
+		printf("%s\n", str);
+		if (fp != NULL) fprintf(fp, "%s\n", str);
+	}
+
+	// 波面の傾きによるセル間の位相差。pi を超えると折り返して別の向きのビームになり、
+	// pi/2 でも差分の誤差で横方向の速さが sin(p)/p = 0.64 倍になる
+	const double px = k0 * n0 * fabs(sin(BPM.tiltx * DTOR)) * (Xn[Nx] - Xn[0]) / Nx;
+	const double py = k0 * n0 * fabs(sin(BPM.tilty * DTOR)) * (Yn[Ny] - Yn[0]) / Ny;
+	if (MAX(px, py) > PI / 2) {
+		snprintf(str, sizeof(str), "*** warning : the mesh is too coarse for beamtilt (phase step %.2f rad per cell,"
+		         " should be well below pi/2). The beam direction will be wrong.", MAX(px, py));
+		printf("%s\n", str);
+		if (fp != NULL) fprintf(fp, "%s\n", str);
+	}
+}
+
+
 // setup
 // BPM 専用のセットアップ (obpm / obpm_cuda 用)
 //

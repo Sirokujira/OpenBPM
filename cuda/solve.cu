@@ -37,6 +37,10 @@ void solve(int io, double *tdft, FILE *fp)
 
     // HDF5ファイルの作成
     file_id = H5Fcreate(FILE_NAME, H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+    if (file_id < 0) {
+        fprintf(stderr, "*** file %s open error.\n", FILE_NAME);
+        exit(1);
+    }
 
     // time step iteration
     int itime;
