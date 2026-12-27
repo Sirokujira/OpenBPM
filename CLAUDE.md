@@ -19,7 +19,7 @@ OpenFDTD-X (GUI) から QProcess で起動される処理カーネルでもあ�
 # ビルドタイプ未指定時は Release (最適化あり) が既定。デバッグは -DCMAKE_BUILD_TYPE=Debug
 cmake -S . -B build -DWITH_CUDA=OFF -DWITH_MPI=OFF -DWITH_TESTS=ON
 cmake --build build -j
-ctest --test-dir build --output-on-failure   # 解析解との比較検証 (11本、要 h5py/numpy)
+ctest --test-dir build --output-on-failure   # 解析解との比較検証 (12本、要 h5py/numpy)
 ```
 
 ```sh
@@ -67,7 +67,7 @@ python3 tools/plot_ixz.py time_series_data.h5
 | `include/` | ヘッダ。グローバル状態は `obpm.h` (EXTERN パターン)、BPM API は `include/bpm/` |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `mpi/`, `cuda_mpi/` | MPI 版 (FDTD のみ、BPM 未対応) |
-| `tests/` | ctest 11 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引) |
+| `tests/` | ctest 12 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引 / 不均一メッシュ) |
 | `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`)・MPI の分割検証 (`check_mpi_ranks.py`) |
 | `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、`--mpi` で CUDA + MPI 版、Linux + gcc) |
 | `data/` | OpenFDTD 形式 (.ofd) のサンプル入力。理論値との比較ポイントをコメントに記載 |
@@ -151,6 +151,8 @@ python3 tools/plot_ixz.py time_series_data.h5
   これを検知する (`--target obpm_mpi` だけでは素通りする)。
 - **メッシュ配列**: `Xn/Yn/Zn` は節点 (要素数 N+1)、`Xc/Yc/Zc` はセル中心。
   セル幅は `(Xn[Nx]-Xn[0])/Nx` (演算子優先順位のバグが過去に複数あった)。
+  BPM では不均一な入力メッシュを `input_data()` の中で等間隔に置き直す (`UniformMesh = 1` を
+  `obpm` / `obpm_cuda` の main が設定する)。MPI 版 (FDTD) は不均一のまま使う。
 - **OpenMP は C と CXX の両方をリンクする**: `OpenMP::OpenMP_C` だけだと
   `-fopenmp` が `$<COMPILE_LANGUAGE:C>` で守られ、C++ ソース
   (`sol/solve_bpm.cpp` 等) に渡らない。さらに `bpm/FDBPMpropagator.c` の

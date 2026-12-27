@@ -41,6 +41,8 @@ WIRE = [(r"^([xy]mesh = \S+) (?:80|40) ", r"\1 50 "), (r"^zmesh = 0 (?:200 20e-6
         (r" 0 (?:20|5)e-6$", " 0 1.2e-6")]
 FIBER = [(r"^zmesh = 0 200 200e-6$", "zmesh = 0 12 12e-6"), (r" 0 200e-6$", " 0 12e-6")]
 FV, VM, FB, SY = "fullvec_nanowire.ofd", "vector_modes.ofd", "fiber.ofd", "fullvec_symmetry.ofd"
+NU = "nonuniform_mesh.ofd"
+EDIT = {FB: FIBER, NU: [(r"^ymesh = -20e-6 80 20e-6$", "ymesh = -20e-6 20 20e-6")]}   # 他は WIRE
 CASES = [
     ("fullvec_mode0", FV, (), (), 1e-6),
     ("fullvec_angle30", FV, ("polarization",), ("polarization = full 30",), 1e-6),
@@ -63,6 +65,7 @@ CASES = [
     ("semivec_wa2_evdamp", FV, ("polarization",),
      ("polarization = x", "wideangle = 2", "evdamp = 0.05"), 1e-5),
     ("semivec_evdamp", FV, ("polarization",), ("polarization = y", "evdamp = 0.05"), 1e-6),
+    ("nonuniform_mesh", NU, (), (), 1e-4),
     ("paraxial_scalar", FB, (), (), 1e-4),
     ("paraxial_pml", FB, (), ("pml = 3e-6", "beamtilt = 40"), 1e-4),
     ("paraxial_frames", FB, (), ("frames = 5 complex",), 1e-4),
@@ -160,7 +163,7 @@ def make_input(case, path):
     with open(os.path.join(ROOT, "data/sample", base), encoding="utf-8") as fp:
         lines = [l.rstrip() for l in fp if not l.startswith("#")]
     lines = [l for l in lines if not (drop and l.startswith(tuple(drop)))]
-    for pat, rep in (FIBER if base == FB else WIRE):
+    for pat, rep in EDIT.get(base, WIRE):
         new = [re.sub(pat, rep, l) for l in lines]
         if new == lines:
             sys.exit(f"{base}: '{pat}' に一致する行がありません (サンプルが変わった?)")

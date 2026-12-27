@@ -665,6 +665,14 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --ofd "${CMAKE_SOURCE_DIR}/data/spectrum_sweep.ofd"
                          --workdir "${CMAKE_BINARY_DIR}/wlsweep_test")
+
+        # 不均一メッシュ (等間隔への置き直し) : neff と損失区間の透過率を解析解と比較する
+        add_test(NAME nonuniform_mesh_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_nonuniform_mesh.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --ofd "${CMAKE_SOURCE_DIR}/data/sample/nonuniform_mesh.ofd"
+                         --workdir "${CMAKE_BINARY_DIR}/nonuniform_test")
     endif()
 endif()
 

@@ -39,6 +39,7 @@ int main(int argc, char *argv[])
 	char fn_out[BUFSIZ] = "obpm.out";
 	args(argc, argv, &device, &prompt, &fdtd_out, fn_in, fn_out);
 	strcpy(InputPath, fn_in);   // ripfile の相対パス解決に使用
+	UniformMesh = 1;            // BPM は等間隔格子で解く
 
 	// cpu time
 	if (GPU) cudaDeviceSynchronize();

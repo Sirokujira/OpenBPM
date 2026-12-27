@@ -384,23 +384,17 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		fprintf(stdout, "%s\n", str);
 	}
 
-	// 不均一メッシュの警告 : BPM カーネルは等間隔グリッドを仮定するため、
-	// 不均一の場合は平均セル幅で計算される
+	// 不均一メッシュ : カーネルは等間隔格子を仮定するため、入力の読み込み時に等間隔へ
+	// 置き直してある (sol/input2.c の setup_uniform_mesh)。セル幅が変わるので警告する
 	if (iwl == 0) {
 		const char *axisname[] = {"x", "y", "z"};
-		double *node[] = {Xn, Yn, Zn};
 		const int ncell[] = {Nx, Ny, Nz};
+		const double dcell[] = {Dx, Dy, Dz};
 		for (int a = 0; a < 3; a++) {
-			double dmin = node[a][1] - node[a][0];
-			double dmax = dmin;
-			for (int i = 1; i < ncell[a]; i++) {
-				double d = node[a][i + 1] - node[a][i];
-				if (d < dmin) dmin = d;
-				if (d > dmax) dmax = d;
-			}
-			if ((dmax - dmin) > (1e-6 * dmax)) {
-				sprintf(str, "*** warning : %smesh is not uniform (min=%.6e, max=%.6e). BPM uses the average cell width.",
-						axisname[a], dmin, dmax);
+			if (MeshRange[a][1] > 0) {
+				sprintf(str, "*** warning : %smesh is not uniform (min=%.6e, max=%.6e). BPM uses %d uniform cells of %.6e [m]%s.",
+						axisname[a], MeshRange[a][0], MeshRange[a][1], ncell[a], dcell[a],
+						(BPM.ripfile[0] != '\0') ? " (ripfile values are placed on the uniform cells)" : "");
 				if (io) fprintf(fp, "%s\n", str);
 				fprintf(stdout, "%s\n", str);
 			}

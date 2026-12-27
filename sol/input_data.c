@@ -829,6 +829,9 @@ int input_data(FILE *fp)
 
 	// node
 	setup_node(nxr, nyr, nzr, xr, yr, zr, dxr, dyr, dzr);
+	if (UniformMesh) {
+		setup_uniform_mesh();
+	}
 
 	// cell center
 	setup_center();

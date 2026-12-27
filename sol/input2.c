@@ -110,6 +110,39 @@ void setup_node(int nxr, int nyr, int nzr, double *xr, double *yr, double *zr, i
 }
 
 
+// 不均一メッシュを、同じ範囲・同じセル数の等間隔メッシュに置き直す (BPM 用)
+//   BPM のカーネルは等間隔格子の差分を使う。屈折率だけを不均一な座標で配置すると、
+//   コアの幅や z 方向の区間長が入力と違う形状を解くことになるため、形状・給電点・出力の
+//   座標もすべて等間隔の格子に揃える。等間隔の軸 (相対 1e-6 以内) には触れない。
+void setup_uniform_mesh(void)
+{
+    double *node[] = {Xn, Yn, Zn};
+    const int ncell[] = {Nx, Ny, Nz};
+
+    for (int a = 0; a < 3; a++) {
+        double *p = node[a];
+        const int n = ncell[a];
+        double dmin = p[1] - p[0];
+        double dmax = dmin;
+        for (int i = 1; i < n; i++) {
+            const double d = p[i + 1] - p[i];
+            dmin = MIN(dmin, d);
+            dmax = MAX(dmax, d);
+        }
+        MeshRange[a][0] = MeshRange[a][1] = 0;
+        if ((dmax - dmin) > (1e-6 * dmax)) {
+            const double p0 = p[0];
+            const double d = (p[n] - p0) / n;
+            for (int i = 1; i < n; i++) {
+                p[i] = p0 + (i * d);
+            }
+            MeshRange[a][0] = dmin;
+            MeshRange[a][1] = dmax;
+        }
+    }
+}
+
+
 // cell center
 void setup_center(void)
 {
