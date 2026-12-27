@@ -41,6 +41,9 @@ CASES = [
     ("ok", "title", "title = " + "a" * 3000),
     ("ok", "beam", "beam = 2e-6 # waist [m]"),
     ("ok", None, "  # comment"),
+    ("ok", None, "# " + "b" * 3000 + " c d"),           # MSVC の BUFSIZ (512) より長い行
+    ("ok", None, "# " + "b" * 40000 + " c d"),
+    ("error", "title", "title = " + "a" * 40000),
     ("ok", None, "plotiter = 1"),                       # 後処理用のキーワード
     ("ok", "xmesh", "xmesh = 0 1 1\nxmesh = -5e-6 20 5e-6"),
     ("ok", "frequency2", "frequency1 = 0 3e9 3\nfrequency2 = 1.93414489e14 1.93414489e14 0"),

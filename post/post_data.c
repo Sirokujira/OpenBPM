@@ -14,7 +14,7 @@ int post_data(FILE *fp)
 	int    ntoken, nline;
 	int    version = 0;
 	char   prog[BUFSIZ];
-	char   strline[BUFSIZ], strkey[BUFSIZ], strsave[BUFSIZ];
+	char   strline[LINESIZE], strkey[LINESIZE], strsave[LINESIZE];
 	char   *token[MAXTOKEN];
 	const char sep[] = " \t";			// separator
 	const char errfmt3[] = "*** invalid %s data #%d\n";

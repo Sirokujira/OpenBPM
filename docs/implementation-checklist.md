@@ -1532,3 +1532,13 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
     (NFreq2 x NSurface x 6、複素数) へ書く。**中身が 0 だけの `/data<番号>/Surface` は廃止した**。「並列化する」という TODO も、
     値がランク 0 にしか無いので不要になった
   - 検証: `tools/check_mpi_ranks.py` の全分割で一致。CUDA + MPI 版は模擬実行で `obpm_mpi` と一致 (GPU 実機は未検証)
+
+# 第 40 回: 長い入力行
+
+- [x] **512 バイトを超える `.ofd` の行が、Windows (MSVC) では途中で分割され、残りが別の行として読まれていた** ✅ 対応済み
+  - 場所: `include/obpm.h` (`LINESIZE`)、`sol/input_data.c`、`post/post_data.c`
+  - 原因: 行バッファが `BUFSIZ` だった (glibc は 8192、MSVC は 512)。第 37 回で追加した `input_check` が Windows の CI で検出した
+  - 対応内容: 全 OS で 16 KB に固定し、それを超える行はエラーで終了する (コメント行は読み飛ばす)
+- [x] **`ripfile` の CSV で 1 行が 64 KB を超えると、値が途中で割れて「値が多すぎる」エラーになっていた** ✅ 対応済み (CPU / CUDA)
+  - 対応内容: 行バッファを Nx に応じて確保する
+  - 検証: Nx = 9000 (1 行 117 KB) の CSV で、同じ値の HDF5 を与えた計算と結果が一致 (修正前はエラー)。`tests/check_input.py` に長い行を追加

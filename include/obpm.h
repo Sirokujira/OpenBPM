@@ -79,6 +79,7 @@ extern "C" {
 #define IHY(i,j,k) iHy[NA(i,j,k)]
 #define IHZ(i,j,k) iHz[NA(i,j,k)]
 
+#define LINESIZE 16384   // 入力ファイル 1 行の最大長 (BUFSIZ は MSVC では 512 しかない)
 #define MAX(x,y) ((x) > (y) ? (x) : (y))
 #define MIN(x,y) ((x) < (y) ? (x) : (y))
 #define NINT(l,d) ((int)((l) / (d) + 0.5))

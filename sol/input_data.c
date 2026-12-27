@@ -100,8 +100,8 @@ int input_data(FILE *fp)
 	double *xload = NULL, *yload = NULL, *zload = NULL, *pload = NULL;
 	char   *dload = NULL, *cload = NULL;
 	char   prog[BUFSIZ];
-	char   strline[BUFSIZ], strkey[BUFSIZ], strsave[BUFSIZ];
-	char   strprop[BUFSIZ];
+	char   strline[LINESIZE], strkey[LINESIZE], strsave[LINESIZE];
+	char   strprop[LINESIZE];
 	char   *token[MAXTOKEN];
 	const int array_inc = 10000;		// reduce malloc times
 	const char sep[] = " \t";			// separator
@@ -189,6 +189,15 @@ int input_data(FILE *fp)
 
 	nline = 0;
 	while (fgets(strline, sizeof(strline), fp) != NULL) {
+		// 長すぎる行 : 残りを別の行として読まないように止める (コメントなら読み飛ばす)
+		if ((strlen(strline) == sizeof(strline) - 1) && (strline[sizeof(strline) - 2] != '\n')) {
+			int c;
+			while (((c = fgetc(fp)) != EOF) && (c != '\n')) {}
+			if (strline[0] == '#') continue;
+			printf("*** too long line (> %d bytes) : \"%.40s...\"\n", LINESIZE - 2, strline);
+			return 1;
+		}
+
 		// BOM (UTF-8) を読み飛ばす
 		if ((nline == 0) && !strncmp(strline, "\xEF\xBB\xBF", 3)) {
 			memmove(strline, strline + 3, strlen(strline + 3) + 1);

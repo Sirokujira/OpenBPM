@@ -255,8 +255,10 @@ static void ripLoad(void)
 		}
 		ripN = (float *)malloc((size_t)NN2 * sizeof(float));
 		long cnt = 0;
-		char line[65536];
-		while (fgets(line, sizeof(line), fp) != NULL) {
+		// 1 行に Nx 個の値が並ぶ。途中で分割すると値が 2 つに割れるので、セル数に応じて確保する
+		const int nline = 65536 + (64 * Nx);
+		char *line = (char *)malloc((size_t)nline);
+		while (fgets(line, nline, fp) != NULL) {
 			if (line[0] == '#') continue;
 			char *q = line;
 			char *qe;
@@ -273,6 +275,7 @@ static void ripLoad(void)
 				q = qe;
 			}
 		}
+		free(line);
 		fclose(fp);
 		if (cnt != NN2) {
 			fprintf(stderr, "*** ripfile : %ld values in \"%s\", expected %ld (Nx x Ny = %d x %d)\n",
