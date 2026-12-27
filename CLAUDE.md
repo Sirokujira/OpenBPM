@@ -69,7 +69,7 @@ python3 tools/plot_ixz.py time_series_data.h5
 | `mpi/`, `cuda_mpi/` | MPI 版 (FDTD のみ、BPM 未対応) |
 | `tests/` | ctest 11 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引) |
 | `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`)・MPI の分割検証 (`check_mpi_ranks.py`) |
-| `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、Linux + gcc) |
+| `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、`--mpi` で CUDA + MPI 版、Linux + gcc) |
 | `data/` | OpenFDTD 形式 (.ofd) のサンプル入力。理論値との比較ポイントをコメントに記載 |
 | `docs/implementation-checklist.md` | 実装漏れ監査と対応状況の台帳 |
 

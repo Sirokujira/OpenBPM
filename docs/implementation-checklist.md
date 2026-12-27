@@ -1415,3 +1415,20 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
     E / H は全条件で一致していた
   - 対応内容: 積を double で計算する (float 同士の積は double で厳密に表せるので、融合の有無に依らない)。許容値は変えていない
   - 検証: gcc 15.2 + `-march=x86-64-v3` で CI と同じ 2 件の不一致を再現し、修正後は 18 通りすべて一致 (HDF5 の相対差 1e-12 以下)
+
+# 第 34 回: CUDA + MPI 版 (FDTD) の模擬実行と CPU 版との差の解消
+
+- [x] **`obpm_cuda_mpi` は一度も実行検証されていなかった** ✅ 対応済み (GPU 実機での実行は未検証)
+  - 場所: `tools/cuda_emu/run.py --mpi` (新規オプション)、`tools/check_mpi_ranks.py --ref-bin`、CI の build-mpi
+  - 対応内容: .cu を CPU 上で模擬実行し、Mur / PML / 集中素子 + 分散媒質 / 平面波 / 周期境界を 1x1x1・3x1x1・2x2x2 分割で
+    `obpm_mpi` と比較する。以下の 3 件はこの検証とコードの確認で見つかった
+- [x] **`time_series_data.h5` に `P` と `Surface` が無かった** ✅ 対応済み : `mpi/solve.c` と同じ内容を出力する (`cuda_mpi/solve.cu`)
+- [x] **PML 使用時、近傍界 H の最外周 (計算領域の外側 1 セル) が 0 のままだった** ✅ 対応済み
+  - 場所: `cuda/dftNear3d.cu`。CPU 版 (`sol/dftNear3d.c`) と積算範囲が違っていた
+  - 影響: HDF5 と `obpm.out` の生データの最外周だけ。後処理 (`NodeH_c`) が読む範囲は元から正しい
+- [x] **HDF5 出力のたびに近傍界の配列 12 本を確保し直し、メモリが漏れていた** ✅ 対応済み : 確保を最初の 1 回だけにした
+  (`cuda/memallocfree3_gpu.cu`)。`H5Tclose` の漏れも `mpi/solve.c` とあわせて修正
+- 検証: 修正後は 15 通りすべて一致 (HDF5 の相対差 3.3e-6 以下 (float の丸め。平面波の S パラメータが最大)、近傍界は給電点励振で
+  完全一致、平面波で 2.3e-7)。`-vector` / `-cpu` でも一致。CUDA 12.0 でコンパイル確認
+- 補足: `cuda/solve.cu` の `P` に cHz と cEz の書き間違いがあり修正した。この `solve()` は `obpm_cuda` から呼ばれていない
+  (BPM の `solve_bpm()` だけを使う) ので、結果への影響は無かった

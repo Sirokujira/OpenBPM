@@ -307,8 +307,8 @@ void solve(int io, double *tdft, FILE *fp)
                     for (int nn = 0; nn < NN; nn++) {
                         double p_value[3] = {
                             cEx_r[n0 + nn] * cHy_r[n0 + nn] - cEy_r[n0 + nn] * cHx_r[n0 + nn],
-                            cEy_r[n0 + nn] * cEz_r[n0 + nn] - cEz_r[n0 + nn] * cHy_r[n0 + nn],
-                            cEz_r[n0 + nn] * cHx_r[n0 + nn] - cEx_r[n0 + nn] * cEz_r[n0 + nn]
+                            cEy_r[n0 + nn] * cHz_r[n0 + nn] - cEz_r[n0 + nn] * cHy_r[n0 + nn],
+                            cEz_r[n0 + nn] * cHx_r[n0 + nn] - cEx_r[n0 + nn] * cHz_r[n0 + nn]
                         };
 
                         hsize_t p_offset[4] = {0, ifreq, nn, 0};

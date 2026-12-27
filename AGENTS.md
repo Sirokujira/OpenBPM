@@ -62,7 +62,7 @@ LP モード、GI 自己集束ピッチ、チルト変位) は `.claude/rules/ph
 | `bpm/wabpm.cpp/.cu` | 広角/半ベクトルの一般化 ADI (倍精度) |
 | `bpm/modes.cpp` | モードソルバ (虚軸伝搬法)。`launch = mode` と `modes = <n>` から使用 |
 | `bpm/vmodes.cpp` | 完全ベクトル・半ベクトルのモードソルバ (ブロック Davidson 法, Eigen 使用)。`polarization = full/x/y` の `modes = <n>` と高次の `launch = mode` から使用 |
-| `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、Linux + gcc) |
+| `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、`--mpi` で CUDA + MPI 版、Linux + gcc) |
 | `sol/input_data.c` | .ofd パーサ。BPM 拡張キーワードもここ |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `tests/` | ctest 11 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN/モードビート/波長掃引) |

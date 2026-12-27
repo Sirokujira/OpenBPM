@@ -397,6 +397,136 @@ void solve(int io, double *tdft, FILE *fp)
                 }
                 H5Dclose(dataset_id);
                 H5Sclose(dataspace_id);
+
+                // 複素数用のHDF5データ型を定義
+                hid_t complex_datatype = H5Tcreate(H5T_COMPOUND, sizeof(d_complex_t));
+                H5Tinsert(complex_datatype, "real", HOFFSET(d_complex_t, r), H5T_NATIVE_DOUBLE);
+                H5Tinsert(complex_datatype, "imag", HOFFSET(d_complex_t, i), H5T_NATIVE_DOUBLE);
+
+                // Surfaceフィールドデータセットの作成と書き込み
+                /* 第 3 次元は E/H/P と同じ「全体配列の添字空間」= g_NN。
+                   ここを rank ローカルの NN にしていたため、不均等分割では
+                   rank ごとに違う次元で H5Dcreate (集団操作) を呼ぶことになり、
+                   HDF5 内部のメタデータキャッシュ同期がずれて H5Fclose で
+                   デッドロックしていた (均等分割の n=2,3,5,6 は NN が全 rank
+                   で一致するため顕在化しない。n=4,7 でハング)。 */
+                hsize_t surf_dims[4] = {1, NFreq2, g_NN, 6};
+                dataspace_id = H5Screate_simple(4, surf_dims, NULL);
+                dataset_id = H5Dcreate(group_id, "Surface", complex_datatype, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+
+                /* Surface の書き込み用メモリスペース (1 要素あたり 6 成分)。
+                   E/H/P を集団書き込みに作り替えた際に、共有していた
+                   memspace_id の生成が消えて H5Sclose が
+                   "not a dataspace" で失敗していた。ここで作り直す。 */
+                hsize_t surf_mem_dims[1] = {6};
+                memspace_id = H5Screate_simple(1, surf_mem_dims, NULL);
+
+                for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+                    //int64_t surf0 = ifreq * NSurface;
+                    /* Surface は NSurface (近傍界サーフェス要素) 基準で、
+                       セル分割との対応が未確認のため並列化していない。
+                       H5Dcreate は上で全 rank が呼んでおり (集団操作)、
+                       ここは書き込みだけを rank 0 に限定する (転送は既定 =
+                       INDEPENDENT なのでデッドロックしない)。
+                       TODO: SurfaceEx 等の分割を確認して並列化する。 */
+                    for (int surf = 0; (commRank == 0) && (surf < NSurface); surf++) {
+                        d_complex_t surf_value[6] = {
+                            SurfaceEx[ifreq][surf], SurfaceEy[ifreq][surf], SurfaceEz[ifreq][surf],
+                            SurfaceHx[ifreq][surf], SurfaceHy[ifreq][surf], SurfaceHz[ifreq][surf]
+                        };
+
+                        hsize_t surf_offset[4] = {0, ifreq, surf, 0};
+                        hsize_t surf_count[4] = {1, 1, 1, 6};
+                        H5Sselect_hyperslab(dataspace_id, H5S_SELECT_SET, surf_offset, NULL, surf_count, NULL);
+                        status = H5Dwrite(dataset_id, complex_datatype, memspace_id, dataspace_id, H5P_DEFAULT, surf_value);
+                        if (status < 0) {
+                            fprintf(stderr, "Error writing H data at itime=%d, ifreq=%d, surf=%d\n", itime, ifreq, surf);
+                        }
+                    }
+                }
+                H5Tclose(complex_datatype);
+                H5Sclose(memspace_id);
+                H5Dclose(dataset_id);
+                H5Sclose(dataspace_id);
+
+                // Pフィールドデータセットの作成と書き込み（仮の例）
+                hsize_t p_dims[4] = {1, NFreq2, g_NN, 3};
+                dataspace_id = H5Screate_simple(4, p_dims, NULL);
+                dataset_id = H5Dcreate(group_id, "P", H5T_NATIVE_DOUBLE, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+                /* 集団書き込み: 全 rank が同じ回数だけ H5Dwrite を呼ぶ。
+                   1 セルずつ独立書き込みしていた旧実装は、不均等分割だと
+                   rank ごとに呼び出し回数が変わり、HDF5 内部のメタデータ
+                   キャッシュ同期がずれて H5Fclose でハングした
+                   (実測: 均等分割の n=2,3,5,6 は通り n=4,7 でハング)。
+                   自 rank の担当セルは (i,j) ごとに k 方向が連続なので、
+                   その run を OR で足し合わせて 1 回で書く。 */
+                {
+                    const int64_t nsel = w_ncell * 3;
+                    double *buf = (double *)malloc((size_t)nsel * sizeof(double));
+                    hsize_t mdims[1] = {(hsize_t)nsel};
+                    hid_t mspace = H5Screate_simple(1, mdims, NULL);
+                    hid_t dxpl = H5Pcreate(H5P_DATASET_XFER);
+                    H5Pset_dxpl_mpio(dxpl, H5FD_MPIO_COLLECTIVE);
+
+                    for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+                        int64_t n0 = ifreq * NN;
+
+                        /* ファイル側の選択 (自 rank の担当セル)。
+                           y/z を分割していない (既定の x 方向のみ分割) 場合、
+                           担当セルは平坦添字上で単一の連続ブロックになるので
+                           1 個のハイパースラブで表せる。多数のブロックを OR で
+                           繋いだ不規則な選択にすると、HDF5 内部の集団 I/O 判定が
+                           rank ごとに分岐しうるため、可能な限り単純にする。 */
+                        H5Sselect_none(dataspace_id);
+                        if (w_full_jk) {
+                            const int64_t g_beg = ((int64_t)w_i0 * g_Ni) + ((int64_t)w_j0 * g_Nj)
+                                                + ((int64_t)w_k0 * g_Nk) + g_N0;
+                            hsize_t st[4] = {0, (hsize_t)ifreq, (hsize_t)g_beg, 0};
+                            hsize_t ct[4] = {1, 1, (hsize_t)(w_ni * g_Ni), 3};
+                            H5Sselect_hyperslab(dataspace_id, H5S_SELECT_SET, st, NULL, ct, NULL);
+                        } else {
+                        for (int gi = w_i0; gi <= w_i1; gi++) {
+                        for (int gj = w_j0; gj <= w_j1; gj++) {
+                            const int64_t g_run = ((int64_t)gi * g_Ni) + ((int64_t)gj * g_Nj)
+                                                + ((int64_t)w_k0 * g_Nk) + g_N0;
+                            hsize_t st[4] = {0, (hsize_t)ifreq, (hsize_t)g_run, 0};
+                            hsize_t ct[4] = {1, 1, (hsize_t)w_nk, 3};
+                            H5Sselect_hyperslab(dataspace_id, H5S_SELECT_OR, st, NULL, ct, NULL);
+                        }
+                        }
+                        }
+
+                        /* メモリ側は選択と同じ (i,j,k) 順に詰める */
+                        int64_t q = 0;
+                        for (int gi = w_i0; gi <= w_i1; gi++) {
+                        for (int gj = w_j0; gj <= w_j1; gj++) {
+                        for (int gk = w_k0; gk <= w_k1; gk++) {
+                            const int64_t nn = ((int64_t)gi * Ni) + ((int64_t)gj * Nj)
+                                             + ((int64_t)gk * Nk) + N0;
+                            /* 積は double で計算する (float 同士の積は double で厳密に表せる)。
+                               float のままだと FMA のある CPU で「どちらの積を融合するか」が
+                               ループの長さ (= 分割) で変わり、最終桁が分割に依存する。 */
+                            const double v[3] = {
+                            (double)cEx_r[n0 + nn] * cHy_r[n0 + nn] - (double)cEy_r[n0 + nn] * cHx_r[n0 + nn],
+                            (double)cEy_r[n0 + nn] * cHz_r[n0 + nn] - (double)cEz_r[n0 + nn] * cHy_r[n0 + nn],
+                            (double)cEz_r[n0 + nn] * cHx_r[n0 + nn] - (double)cEx_r[n0 + nn] * cHz_r[n0 + nn]
+                            };
+                            for (int c = 0; c < 3; c++) buf[q++] = v[c];
+                        }
+                        }
+                        }
+
+                        status = H5Dwrite(dataset_id, H5T_NATIVE_DOUBLE, mspace, dataspace_id, dxpl, buf);
+                        if (status < 0) {
+                            fprintf(stderr, "Error writing P data at itime=%d, ifreq=%d\n", itime, ifreq);
+                        }
+                    }
+                    H5Pclose(dxpl);
+                    H5Sclose(mspace);
+                    free(buf);
+                }
+                H5Dclose(dataset_id);
+                H5Sclose(dataspace_id);
                 // グループのクローズ
                 H5Gclose(group_id);
             }

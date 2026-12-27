@@ -35,18 +35,21 @@ void memcopy3_gpu()
 	if ((NN > 0) && (NFreq2 > 0)) {
 		const size_t size = NN * NFreq2 * sizeof(float);
 
-		cEx_r = (float *)malloc(size);
-		cEx_i = (float *)malloc(size);
-		cEy_r = (float *)malloc(size);
-		cEy_i = (float *)malloc(size);
-		cEz_r = (float *)malloc(size);
-		cEz_i = (float *)malloc(size);
-		cHx_r = (float *)malloc(size);
-		cHx_i = (float *)malloc(size);
-		cHy_r = (float *)malloc(size);
-		cHy_i = (float *)malloc(size);
-		cHz_r = (float *)malloc(size);
-		cHz_i = (float *)malloc(size);
+		// HDF5 出力のたびに呼ばれるので、確保は最初の 1 回だけにする
+		if (cEx_r == NULL) {
+			cEx_r = (float *)malloc(size);
+			cEx_i = (float *)malloc(size);
+			cEy_r = (float *)malloc(size);
+			cEy_i = (float *)malloc(size);
+			cEz_r = (float *)malloc(size);
+			cEz_i = (float *)malloc(size);
+			cHx_r = (float *)malloc(size);
+			cHx_i = (float *)malloc(size);
+			cHy_r = (float *)malloc(size);
+			cHy_i = (float *)malloc(size);
+			cHz_r = (float *)malloc(size);
+			cHz_i = (float *)malloc(size);
+		}
 
 		cuda_memcpy(GPU, cEx_r, d_cEx_r, size, cudaMemcpyDeviceToHost);
 		cuda_memcpy(GPU, cEy_r, d_cEy_r, size, cudaMemcpyDeviceToHost);

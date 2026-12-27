@@ -422,6 +422,7 @@ void solve(int io, double *tdft, FILE *fp)
                         }
                     }
                 }
+                H5Tclose(complex_datatype);
                 H5Dclose(dataset_id);
                 H5Sclose(dataspace_id);
 

@@ -2,11 +2,15 @@
 """obpm_cuda を GPU 無しで実行し、CPU 版 obpm と数値を比較する (Linux + gcc 専用)
 
   python3 tools/cuda_emu/run.py [--work <dir>] [--obpm bin/obpm] [--only <名前>] [入力.ofd ...]
+  python3 tools/cuda_emu/run.py --mpi [--work <dir>] [--obpm bin/obpm_mpi]   # MPI 版 (FDTD)
 
 仕組み : .cu のカーネル起動 `k<<<g, b>>>(args)` を関数呼び出しに書き換え、CUDA ランタイムの
 代わりに emu_cuda.h / emu.cpp を使って g++ でビルドする (obpm_emu)。カーネルは全スレッドを
 順番に実行し、__syncthreads はコルーチンで再現する。入力を省略すると、下の CASES
 (data/sample から断面・ステップ数を減らして作る) を実行する。
+
+--mpi では obpm_cuda_mpi を同じ方法でビルドし、obpm_mpi との比較を tools/check_mpi_ranks.py に
+任せる (領域分割を変えて実行する)。
 
 分かること   : CUDA 版の式・配列の添字・転送の向き・ホスト側の配線が CPU 版と一致するか、
                ホストからデバイスメモリへの直接アクセス、未初期化の読み出し
@@ -80,40 +84,58 @@ def pkg(names, fallback):
     return fallback
 
 
-def build(work):
-    """.cu を変換して obpm_emu をビルドする"""
-    obj = os.path.join(work, "obj")
+def cmake_list(name, pat):
+    """CMakeLists.txt の set(<name> ...) に並ぶソースのうち pat に一致するもの"""
+    with open(os.path.join(ROOT, "CMakeLists.txt"), encoding="utf-8") as fp:
+        cm = fp.read()
+    i = cm.index(f"set({name}\n")
+    return re.findall(r"\}/(" + pat + r")\b", cm[i:cm.index(")", i)])
+
+
+def build(work, mpi=False):
+    """.cu を変換して obpm_emu (mpi なら obpm_mpi_emu) をビルドする"""
+    cu = CU
+    if mpi:
+        cu = cmake_list("CUDA_SOURCES2", r"cuda/\S+\.cu") + ["src/cuda_mpi_Main.cu"] + sorted(
+            "cuda_mpi/" + f for f in os.listdir(os.path.join(ROOT, "cuda_mpi")) if f.endswith(".cu"))
+    obj = os.path.join(work, "obj_mpi" if mpi else "obj")
     os.makedirs(obj, exist_ok=True)
     launch = re.compile(r"(\w+)\s*<<<(.+?)>>>\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*;")
     emu = f"-D__CUDACC__ -D__NVCC__ -include {HERE}/emu_cuda.h"
     jobs = []
-    for f in CU:
+    for f in cu:
         with open(os.path.join(ROOT, f), encoding="utf-8") as fp:
             src = fp.read()
         if "Main" not in f:   # Main の "<<<" はロゴの文字列
-            src = launch.sub(r"{ auto f_ = [&]{ \1(\3); }; auto l_ = [&](auto g, auto b)"
+            src = launch.sub(r"{ auto f_ = [&]{ \1(\3); }; auto l_ = [&](auto g, auto b, auto...)"
                              r"{ emu_launch(g, b, EMU_FIBER, f_); }; l_(\2); }", src)
             if "<<<" in re.sub(r"//.*", "", src):
                 sys.exit(f"{f}: 変換できないカーネル起動があります")
-        out = os.path.join(obj, os.path.basename(f)[:-3] + "_cu.cpp")
+        # 起動時に大きさを決める共有メモリは、固定長で代用する
+        src = re.sub(r"extern\s+__shared__\s+(\w+)\s+(\w+)\[\];", r"__shared__ \1 \2[4096];", src)
+        out = os.path.join(obj, f.replace("/", "_")[:-3] + "_cu.cpp")
         with open(out, "w", encoding="utf-8") as fp:
             fp.write(src)
-        # __syncthreads を使うのは近軸カーネル (起動は solve_bpm.cu) だけ
-        fiber = "-DEMU_FIBER=true" if ("FDBPM" in f or "solve_bpm" in f) else ""
+        # __syncthreads を使うのは近軸カーネル (起動は solve_bpm.cu) と FDTD の総和
+        fiber = "-DEMU_FIBER=true" if ("FDBPM" in f or "solve_bpm" in f or "average" in f) else ""
         jobs.append((f"g++ -std=c++17 {emu} {fiber}", out))
-    with open(os.path.join(ROOT, "CMakeLists.txt"), encoding="utf-8") as fp:
-        cm = fp.read()
-    i = cm.index("set(SOURCES2")
-    csrc = re.findall(r"\}/(sol/\S+\.c)\b", cm[i:cm.index(")", i)])
+    csrc = cmake_list("SOURCES2", r"sol/\S+\.c")
+    if mpi:
+        csrc += cmake_list("MPI_SOURCES2", r"mpi/\S+\.c")
+    else:
+        jobs += [("g++ -std=c++17", os.path.join(ROOT, f))
+                 for f in ("bpm/wabpm.cpp", "bpm/modes.cpp", "bpm/vmodes.cpp")]
     jobs += [("gcc -std=gnu99", os.path.join(ROOT, f)) for f in csrc]
-    jobs += [("g++ -std=c++17", os.path.join(ROOT, f))
-             for f in ("bpm/wabpm.cpp", "bpm/modes.cpp", "bpm/vmodes.cpp")]
     jobs.append(("g++ -std=c++17", os.path.join(HERE, "emu.cpp")))
     h5 = pkg(["hdf5-serial", "hdf5"], ["-I/usr/include/hdf5/serial",
                                        "-L/usr/lib/x86_64-linux-gnu/hdf5/serial", "-lhdf5"])
+    if mpi:
+        h5 = (pkg(["hdf5-openmpi"], ["-I/usr/include/hdf5/openmpi",
+                                     "-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi", "-lhdf5"])
+              + pkg(["ompi-c"], ["-lmpi"]) + ["-D_MPI", "-DOMPI_SKIP_MPICXX"])
     eig = [a for a in pkg(["eigen3"], ["-I/usr/include/eigen3"]) if a.startswith("-I")]
     # 模擬用ヘッダ (thrust/complex.h, cuComplex.h) を本物より先に見つけさせる
-    inc = [f"-I{HERE}", f"-I{ROOT}/include"] + [a for a in h5 if a.startswith(("-I", "-D"))] + eig
+    inc = [f"-I{HERE}", f"-I{ROOT}/include", f"-I{ROOT}/cuda"] + [a for a in h5 if a.startswith(("-I", "-D"))] + eig
 
     def cc(job):
         o = os.path.join(obj, os.path.basename(job[1]) + ".o")
@@ -123,7 +145,7 @@ def build(work):
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         res = list(ex.map(cc, jobs))
     err = "".join(e for _, e in res)
-    exe = os.path.join(work, "obpm_emu")
+    exe = os.path.join(work, "obpm_mpi_emu" if mpi else "obpm_emu")
     if not err:
         r = sh(["g++", "-fopenmp"] + [o for o, _ in res] + ["-o", exe]
                + [a for a in h5 if a.startswith(("-L", "-l", "-W"))] + ["-lm"])
@@ -184,13 +206,18 @@ def compare(pa, pb):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", default=os.path.join(ROOT, "build", "cuda_emu"))
-    ap.add_argument("--obpm", default=os.path.join(ROOT, "bin", "obpm"))
+    ap.add_argument("--obpm", help="比較する CPU 版 (既定 bin/obpm、--mpi では bin/obpm_mpi)")
+    ap.add_argument("--mpi", action="store_true", help="MPI 版 (obpm_cuda_mpi) を obpm_mpi と比較する")
     ap.add_argument("--only", default="", help="この文字列を名前に含むケースだけ実行する")
     ap.add_argument("inputs", nargs="*")
     args = ap.parse_args()
-    work, obpm = os.path.abspath(args.work), os.path.abspath(args.obpm)
-    emu = build(work)
+    work = os.path.abspath(args.work)
+    obpm = os.path.abspath(args.obpm or os.path.join(ROOT, "bin", "obpm_mpi" if args.mpi else "obpm"))
+    emu = build(work, args.mpi)
     print("built", emu, flush=True)
+    if args.mpi:
+        return subprocess.call([sys.executable, os.path.join(ROOT, "tools", "check_mpi_ranks.py"),
+                                "--bin", emu, "--ref-bin", obpm, "--work", os.path.join(work, "case_mpi")])
     cases = ([(os.path.splitext(os.path.basename(p))[0], p, None, None, 1e-4) for p in args.inputs]
              or [c for c in CASES if args.only in c[0]])
     env = dict(os.environ, OMP_NUM_THREADS="1")

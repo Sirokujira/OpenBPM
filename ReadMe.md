@@ -487,7 +487,7 @@ PR (base = main)・手動実行 (workflow_dispatch)** です。
 | `build-macos` (AppleClang + Homebrew libomp/Eigen) | **PR 以外** (main push / タグ / 手動) | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-windows` (MSVC + Ninja + vcpkg) | すべて | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-cuda` | すべて | CUDA Toolkit を導入し `obpm_cuda` のコンパイル・リンクを検証 (ランナーに GPU は無いため実行はしない) |
-| `build-mpi` | すべて | MPI + 並列 HDF5 を導入し全ターゲット (`obpm_post` / `obpm_mpi`) のビルドと、領域分割を変えた実行結果の一致を検証 |
+| `build-mpi` | すべて | MPI + 並列 HDF5 を導入し全ターゲット (`obpm_post` / `obpm_mpi`) のビルドと、領域分割を変えた実行結果の一致、CUDA + MPI 版の模擬実行と `obpm_mpi` の一致を検証 |
 
 - ONN 活性化関数の検証は各 OS とも `tests/check_activation.py` (解析解との
   相対 7% 比較) を使用します
