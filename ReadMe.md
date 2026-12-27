@@ -105,7 +105,8 @@ cmake --build build -j
     代わりにはなりません。
 - MPI 版: `-DWITH_MPI=ON` (要 MPI + 並列 HDF5。例: `libopenmpi-dev libhdf5-openmpi-dev`)
   - `obpm_mpi` は OpenFDTD 由来の **FDTD 時間領域ソルバー (BPM ではない)**。
-    `mpirun -np <N> ./bin/obpm_mpi <input>.ofd` で実行します。
+    `mpirun -np <N> ./bin/obpm_mpi <input>.ofd` で実行します (`-p <Npx> <Npy> <Npz>` で分割を指定)。
+    結果は分割の仕方に依りません (`tools/check_mpi_ranks.py` で 1 ランクとの一致を検証)。
   - **BPM は MPI 未対応**です。BPM の並列化は OpenMP (CPU 版 `obpm`) または
     CUDA 版 `obpm_cuda` を使用してください (BPM の ADI は z 方向に逐次のため、
     MPI 領域分割は転置通信が必要で費用対効果が低い)。
@@ -486,7 +487,7 @@ PR (base = main)・手動実行 (workflow_dispatch)** です。
 | `build-macos` (AppleClang + Homebrew libomp/Eigen) | **PR 以外** (main push / タグ / 手動) | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-windows` (MSVC + Ninja + vcpkg) | すべて | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-cuda` | すべて | CUDA Toolkit を導入し `obpm_cuda` のコンパイル・リンクを検証 (ランナーに GPU は無いため実行はしない) |
-| `build-mpi` | すべて | MPI + 並列 HDF5 を導入し全ターゲット (`obpm` / `obpm_post` / `obpm_mpi`) のビルドを検証 |
+| `build-mpi` | すべて | MPI + 並列 HDF5 を導入し全ターゲット (`obpm_post` / `obpm_mpi`) のビルドと、領域分割を変えた実行結果の一致を検証 |
 
 - ONN 活性化関数の検証は各 OS とも `tests/check_activation.py` (解析解との
   相対 7% 比較) を使用します

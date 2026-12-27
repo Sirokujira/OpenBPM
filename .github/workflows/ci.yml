@@ -1049,5 +1049,12 @@ jobs:
       # obpm_mpi だけでなく全ターゲットをビルドする。並列 HDF5 のヘッダは
       # mpi.h を include するため、MPI を使わない obpm / obpm_post 側が
       # 壊れていても --target obpm_mpi では検知できない (実際に起きた)。
-      - name: Build all targets (obpm / obpm_post / obpm_mpi)
+      - name: Build all targets (obpm_post / obpm_mpi)
         run: cmake --build build_mpi -j"$(nproc)"
+
+      # 領域分割 (x / y / z, 不均等, 2x2x2) を変えて実行し、HDF5 と obpm.out が 1 ランクと
+      # 一致すること。集団 I/O のハングは時間切れ、ランク 0 への集約の誤りは不一致で検出する
+      - name: Run obpm_mpi with several decompositions (compare with 1 rank)
+        run: |
+          python3 -m pip install --break-system-packages --upgrade h5py numpy
+          python3 tools/check_mpi_ranks.py --bin bin/obpm_mpi --work /tmp/mpi_ranks

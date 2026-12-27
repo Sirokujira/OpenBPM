@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""obpm_mpi (FDTD) の検証 : 領域分割を変えても結果が 1 ランクと一致するか
+
+  python3 tools/check_mpi_ranks.py --bin bin/obpm_mpi [--work <作業ディレクトリ>]
+
+比較するもの:
+  - time_series_data.h5 の全データセット (相対差 1e-12 以下。集約の丸めだけを許す)
+  - obpm.out の近傍界 E / H (float。ビット一致)。ランク 0 に集める経路 (comm_near3d) の確認
+  - 正常終了 (ハングは時間切れとして検出する)
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import h5py
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INPUT = os.path.join(os.path.dirname(HERE), "tests", "mpi_dipole.ofd")
+TOL = 1e-12
+
+# (名前, 入力の置き換え, 分割)
+SPLITS = ["2 1 1", "4 1 1", "7 1 1", "1 2 1", "1 1 2", "2 2 2"]   # 4, 7 は不均等分割
+CASES = [
+    ("mur", [], SPLITS),
+    ("pml", [("abc = 0", "abc = 1 4 2 1e-5")], SPLITS),
+    ("load_dispersion", [("abc = 0", "abc = 0\nload = Z 5e-3 0 0 L 1e-8\nload = Z -10e-3 10e-3 0 C 1e-12"),
+                         ("material = 1 2.2 0.01 1 0", "material = 2 2.0 1.0 1e-10 1e-11")], ["3 1 1", "2 2 2"]),
+    ("planewave", [("feed = Z 0 0 0 1 0 50", "planewave = 60 30 1")], ["3 1 1", "2 2 2"]),
+    ("pbc", [("feed = Z 0 0 0 1 0 50", "planewave = 0 0 1"), ("abc = 0", "abc = 0\npbc = 1 1 0")], ["3 1 1", "2 2 2"]),
+]
+
+
+def load(d):
+    out = {}
+    with h5py.File(os.path.join(d, "time_series_data.h5")) as f:
+        f.visititems(lambda n, o: out.__setitem__(n, o[()]) if isinstance(o, h5py.Dataset) else None)
+    tail = 12 * int(out["metadata/NN"]) * int(out["metadata/NFreq2"]) * 4 + 8   # 末尾は近傍界と要素数
+    with open(os.path.join(d, "obpm.out"), "rb") as f:
+        near = np.frombuffer(f.read()[-tail:-8], "f4")
+    return out, near
+
+
+def compare(a, b):
+    """(最大の相対差, そのデータセット名)"""
+    if a.keys() != b.keys():
+        return np.inf, "データセットの構成 " + str(sorted(a.keys() ^ b.keys()))
+    worst = (0.0, "-")
+    for k, x in a.items():
+        x, y = np.asarray(x), np.asarray(b[k])
+        if x.shape != y.shape:
+            return np.inf, k + " の形状"
+        if x.dtype.names:
+            x, y = (np.stack([v[n] for n in v.dtype.names]) for v in (x, y))
+        if x.dtype.kind not in "fiu":
+            d = 0.0 if np.array_equal(x, y) else np.inf
+        elif x.size == 0:
+            continue
+        else:
+            x, y = x.astype(float), y.astype(float)
+            d = np.abs(x - y).max() / (np.abs(x).max() or 1)
+            d = float(d) if d == d else np.inf      # NaN は不一致とみなす
+        if d > worst[0]:
+            worst = d, k
+    return worst
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default="bin/obpm_mpi")
+    ap.add_argument("--work", default="/tmp/mpi_ranks")
+    ap.add_argument("--timeout", type=int, default=60)
+    args = ap.parse_args()
+    exe, bad = os.path.abspath(args.bin), 0
+    env = dict(os.environ, OMP_NUM_THREADS="1", OMPI_ALLOW_RUN_AS_ROOT="1", OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1")
+    with open(INPUT, encoding="utf-8") as f:
+        src = f.read()
+
+    for name, repl, splits in CASES:
+        text = src
+        for old, new in repl:
+            text, n = re.subn("(?m)^" + re.escape(old) + "$", new, text)
+            assert n == 1, old
+        ref = None
+        for sp in ["1 1 1"] + splits:
+            d = os.path.join(args.work, name + "_" + sp.replace(" ", "x"))
+            shutil.rmtree(d, ignore_errors=True)
+            os.makedirs(d)
+            with open(os.path.join(d, "in.ofd"), "w", encoding="utf-8") as f:
+                f.write(text)
+            np_ = int(np.prod([int(v) for v in sp.split()]))
+            cmd = ["mpirun", "--oversubscribe", "-n", str(np_), exe, "-n", "1", "-p", *sp.split(), "in.ofd"]
+            try:
+                r = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True, timeout=args.timeout)
+                ok, why = r.returncode == 0 and "normal end" in r.stdout, (r.stdout + r.stderr)[-300:]
+            except subprocess.TimeoutExpired:
+                ok, why = False, "時間切れ (ハング)"
+            if ok:
+                cur = load(d)
+                if ref is None:
+                    ref = cur
+                    e = np.abs(cur[1]).max()
+                    ok, why = bool(0 < e < np.inf), f"基準 (近傍界の最大 {e:.4g})"
+                else:
+                    w, k = compare(ref[0], cur[0])
+                    n = int((ref[1] != cur[1]).sum()) if ref[1].shape == cur[1].shape else -1
+                    ok, why = w <= TOL and n == 0, f"HDF5 最大差 {w:.1e} ({k}), obpm.out の近傍界の不一致 {n} 要素"
+            bad += not ok
+            print(f"[{' OK ' if ok else 'FAIL'}] {name:16s} {sp}  {why}", flush=True)
+            if ref is None:
+                break
+    print(f"{'FAILED' if bad else 'PASSED'} : {bad} failure(s)")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

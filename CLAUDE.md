@@ -46,9 +46,10 @@ python3 tools/plot_ixz.py time_series_data.h5
   fiber.ofd の実行を確認)
 - MPI 版: `-DWITH_MPI=ON` (要 libopenmpi-dev + **libhdf5-openmpi-dev**)。
   `obpm_mpi` / `obpm_cuda_mpi` は **FDTD ソルバーであり BPM ではない**。
-  **2 ランク以上では HDF5 (`time_series_data.h5`) を書かない** — 集団操作を
-  rank 0 だけが呼ぶ構造でデッドロックしていたため、直すまでは理由を出して
-  HDF5 出力だけを止めている (`.log` / `.out` は出る)。CUDA 13 では
+  HDF5 は全ランクの集団書き込みで、分割の仕方に依らず 1 ランクと同じ全体配列になる
+  (各セルは担当ランクだけが 1 回書く。`obpm.out` 用の `comm_near3d` も同じ分担)。
+  通信・出力を変えたら `python3 tools/check_mpi_ranks.py --bin <obpm_mpi>` を実行する
+  (CI の build-mpi でも実行)。CUDA 13 では
   `-DCMAKE_CUDA_ARCHITECTURES=<実機>` を渡す (既定は nvcc 13 以降 75)
 
 ## アーキテクチャ地図
@@ -67,7 +68,7 @@ python3 tools/plot_ixz.py time_series_data.h5
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `mpi/`, `cuda_mpi/` | MPI 版 (FDTD のみ、BPM 未対応) |
 | `tests/` | ctest 11 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引) |
-| `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`) |
+| `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`)・MPI の分割検証 (`check_mpi_ranks.py`) |
 | `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、Linux + gcc) |
 | `data/` | OpenFDTD 形式 (.ofd) のサンプル入力。理論値との比較ポイントをコメントに記載 |
 | `docs/implementation-checklist.md` | 実装漏れ監査と対応状況の台帳 |
