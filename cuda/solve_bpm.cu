@@ -1010,14 +1010,20 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		const double mu_max = k0 * k0 * (nmax * nmax - nthr2m);
 		Wm.dz = (mu_max > 0) ? (2.0 * k0 * P->n_0 / mu_max) : (10.0 * P->dx);
 
-		modeFields = new std::complex<double>[(size_t)BPM.nmodes * NN2 * ncomp];
-		modeNeff = new double[BPM.nmodes];
+		// 完全ベクトルの excite は、縮退した 2 偏波 (モード 1, 2) を偏波角で合成する。
+		// modes = 1 でも合成できるように 2 本目まで求める (ログと出力は指定した本数のまま)
+		const int excite2 = BPM.modeExcite && (BPM.launchMode < 0) && fullvec && !hasSym && (BPM.polAngle != 0);
+		const int nSolve = (excite2 && (BPM.nmodes < 2)) ? 2 : BPM.nmodes;
+		modeFields = new std::complex<double>[(size_t)nSolve * NN2 * ncomp];
+		modeNeff = new double[nSolve];
 		nModesFound = fullvec
-			? wabpm_fv_find_modes(&Wm, n2m, BPM.nmodes, 500, 1e-9, modeFields, modeNeff)
+			? wabpm_fv_find_modes(&Wm, n2m, nSolve, 500, 1e-9, modeFields, modeNeff)
 			: semivec ? wabpm_sv_find_modes(&Wm, n2m, BPM.nmodes, 500, 1e-9, modeFields, modeNeff)
 			: wabpm_find_modes(&Wm, n2m, BPM.nmodes, 20000, 1e-12, modeFields, modeNeff);
 		delete[] n2m;
 
+		const int nSolved = nModesFound;   // 励振用に求めた 2 本目を含む
+		nModesFound = MIN(nModesFound, BPM.nmodes);
 		sprintf(str, "modes : %d / %d converged (%s)", nModesFound, BPM.nmodes,
 				fullvec ? "block Davidson, full-vector" : semivec ? "block Davidson, semi-vector" : "imaginary-distance BPM, scalar");
 		if (io) fprintf(fp, "%s\n", str);
@@ -1051,7 +1057,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			const double kty = k0 * P->n_0 * sin(BPM.tilty * DTOR);
 			// 完全ベクトル : モード 1, 2 が縮退していれば (円形・正方形コアの 2 偏波)
 			// 偏波角で cos / sin に合成する。縮退していなければモード 1 だけを使う
-			const int degen = fullvec && !hasSym && (nModesFound > 1) && (fabs(modeNeff[0] - modeNeff[1]) < 1e-7);
+			const int degen = fullvec && !hasSym && (nSolved > 1) && (fabs(modeNeff[0] - modeNeff[1]) < 1e-7);
 			const double c1 = degen ? cos(BPM.polAngle * DTOR) : 1.0;
 			const double c2 = degen ? sin(BPM.polAngle * DTOR) : 0.0;
 			if (fullvec && !degen && !hasSym && (BPM.polAngle != 0)) {

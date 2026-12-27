@@ -673,6 +673,14 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --ofd "${CMAKE_SOURCE_DIR}/data/sample/nonuniform_mesh.ofd"
                          --workdir "${CMAKE_BINARY_DIR}/nonuniform_test")
+
+        # 完全ベクトルのモード励振 (modes = 1 excite) : 縮退した 2 偏波を偏波角で合成すること
+        add_test(NAME excite_angle_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_excite_angle.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --ofd "${CMAKE_SOURCE_DIR}/data/sample/vector_modes.ofd"
+                         --workdir "${CMAKE_BINARY_DIR}/excite_angle_test")
     endif()
 endif()
 
