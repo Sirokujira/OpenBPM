@@ -7,6 +7,7 @@
    (200 x 200 x 400 を 2 本同時に計算すると、単独 0.8 秒が 8 秒を超えた)。
    所要時間は環境で変わるので、設定が効いていることを libgomp の表示で確かめる。
    利用者が環境変数で指定した値は変えないこと。
+3. Linux : -n で指定した数のスレッドで動くこと (以前の近軸は -n に依らずコア数 - 1 だった)
 
 使い方: check_threads.py <obpm>
 """
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 import h5py
 import numpy as np
@@ -56,6 +58,20 @@ def run(exe, d, n, extra, env=None):
     return data, r.stderr.decode("utf-8", "replace")
 
 
+def max_threads(exe, d, n):
+    """実行中のスレッド数の最大値"""
+    p = subprocess.Popen([exe, "-n", str(n), "-no-fdtd-out", "in put.ofd"], cwd=d, stdout=subprocess.DEVNULL)
+    most = 0
+    while p.poll() is None:
+        try:
+            most = max(most, len(os.listdir(f"/proc/{p.pid}/task")))
+        except OSError:
+            break
+        time.sleep(0.001)
+    p.wait()
+    return most
+
+
 def main():
     exe = os.path.abspath(sys.argv[1])
     ok = True
@@ -67,6 +83,11 @@ def main():
             err = max(np.abs(a[k] - b[k]).max() / np.abs(a[k]).max() for k in a)
             ok &= bool(err <= tol)
             print(f"{'OK ' if err <= tol else 'NG '} {name}: -n 1 と -n 3 の差 {err:.1e} (許容 {tol:.0e})")
+
+            for n in (1, 3) if sys.platform.startswith("linux") else ():
+                got = max_threads(exe, d, n)
+                ok &= got == n
+                print(f"{'OK ' if got == n else 'NG '} {name}: -n {n} のスレッド数 {got}")
 
         for env, want in (({}, "2000"), ({"GOMP_SPINCOUNT": "500"}, "500")):
             _, err = run(exe, d, 2, "", dict(env, OMP_DISPLAY_ENV="VERBOSE"))

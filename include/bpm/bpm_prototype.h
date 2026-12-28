@@ -105,8 +105,9 @@ struct parameters {
   float sinBendDirection;
   float cosBendDirection;
   double precisePower;
-  float precisePowerDiff;
-  float EfieldPower;
+  double powerBefore;    // applyMultiplier の吸収を掛ける前 / 後の |E|^2 の和 (precisePower の更新用)
+  double powerAfter;
+  double EfieldPower;
 };
 
 #ifdef __CUDACC__

@@ -226,7 +226,7 @@ def main():
         print(f"wrote {prefix}_trace.png")
 
     # --- モード結合率の z 推移 (/trace/overlap) ---
-    if overlap is not None and trace.get("z") is not None and overlap.shape[1] > 1:
+    if overlap is not None and trace.get("z") is not None and overlap.shape[0] > 0 and overlap.shape[1] > 1:
         zum = trace["z"] * 1e6
         fig, ax = plt.subplots(figsize=(8, 4))
         for m in range(overlap.shape[0]):

@@ -78,7 +78,7 @@ int main(int argc, char *argv[])
 		sprintf(str, "process=1, vector=%s", (VECTOR ? "on" : "off"));
 		monitor1(fp_log, str);
 		// check GPU and show info
-		info_gpu(fp_log, device, GPU, UM);
+		info_gpu(fp_log, device, GPU, UM, prompt);
 	}
 
 	// 入力の警告 (画面には input_data が出力済み)

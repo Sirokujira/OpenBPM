@@ -96,6 +96,8 @@ CASES = [
     ("warn", None, "launch = gauss 3"),
     ("warn", None, "powersweep = 1 100 1"),                     # Pmax を計算しない
     ("warn", None, "modes = 1 excite"),                         # 導波モードが無い
+    ("warn", None, "material = 1 1 2e6 1 0\ngeometry = 3 1 4e-6 5e-6 -5e-6 5e-6 0 4e-6"),        # 近軸で金属
+    ("warn", None, "wideangle = 1\nmaterial = 1 12.1 0 1 0\ngeometry = 3 1 4e-6 5e-6 -5e-6 5e-6 0 4e-6"),   # 高屈折率差
     ("warn", None, "load = Z 0 0 2e-6 R 50"),
     ("warn", None, "load = Z 0 0 2e-6 C 1e-12"),
     ("error", None, "tpa = 9 1"),

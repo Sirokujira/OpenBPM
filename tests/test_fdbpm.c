@@ -124,7 +124,8 @@ static void rig_init(struct rig *R, int Nx, int Ny, int Nz,
 	}
 	P->precisePower = power;
 	P->EfieldPower = 0;
-	P->precisePowerDiff = 0;
+	P->powerBefore = 0;
+	P->powerAfter = 0;
 }
 
 /* Nz ステップ伝搬する (呼び出し順は sol/solve_bpm.cpp と同一) */

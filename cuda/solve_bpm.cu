@@ -626,24 +626,21 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	}
 
 	if (iwl == 0) bpm_check_reference(io ? fp : NULL, k0, P->n_0, (BPM.n0 > 0) ? 0 : CIMAGF(bpmNPoint(n_mat, bpmCenter(Nx, BPM.symx), bpmCenter(Ny, BPM.symy), 0)));
+	if (iwl == 0) bpm_check_scheme(io ? fp : NULL, k0);
 
 	// 位相・損失係数 d = -dz*k0
 	P->d = (float)(-P->dz * k0);
 
-	// 複素屈折率分布 : 3D 配列として一括でデバイスへ転送する
-	// (カーネル側は z 方向に区分一定で参照する)
-	P->Nx_n = Nx;
-	P->Ny_n = Ny;
-	P->Nz_n = Nz;
+	// 複素屈折率分布 : ホスト・デバイスとも 1 スライスだけを持ち、z で変わる構造では変わったスライスだけを
+	// 送り直す (全スライスを置くと z の段数に比例して GPU メモリを使う)
+	P->Nz_n = 1;
 	P->dz_n = P->dz;
-	P->n_in = (floatcomplex *)malloc((size_t)P->Nx_n * P->Ny_n * P->Nz_n * sizeof(floatcomplex));
-	for (int iz = 0; iz < Nz; iz++) {
-		bpmNSlice(&P->n_in[(size_t)P->Nx_n * P->Ny_n * iz], n_mat, iz);
-	}
+	P->n_in = (floatcomplex *)malloc((size_t)P->Nx_n * P->Ny_n * sizeof(floatcomplex));
+	bpmNSlice(P->n_in, n_mat, P->iz_start);
 
 	// テーパ (taper = 出口/入口の横方向スケール比) とツイスト (twist = [deg/m]) :
 	// 屈折率分布を座標変換 (相似縮小 + 回転) で z に沿って変化させる。
-	// 変換時は入力断面 (n_in の先頭スライス) を 2D RIP として参照する
+	// 変換時は入力断面 (n_in) を 2D RIP として参照する
 	// (カーネル bpm/FDBPMpropagator.cu の変換branch と同一)。
 	const long nzstep = P->iz_end - P->iz_start;
 	if (BPM.taper <= 0) {
@@ -761,7 +758,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	{
 		const double Lx = Xn[Nx] - Xn[0];
 		const double Ly = Yn[Ny] - Yn[0];
-		w0 = (BPM.w0 > 0) ? BPM.w0 : 0.25 * MIN(Lx, Ly);  // ビームウェスト
+		// ビームウェスト (対称境界がある軸は全領域の幅で決める)
+		w0 = (BPM.w0 > 0) ? BPM.w0 : 0.25 * MIN(BPM.symx ? (2 * Lx) : Lx, BPM.symy ? (2 * Ly) : Ly);
 		if (BPM.center) {
 			xc0 = BPM.x0;
 			yc0 = BPM.y0;
@@ -1200,7 +1198,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	}
 
 	P->EfieldPower = 0;
-	P->precisePowerDiff = 0;
+	P->powerBefore = 0;
+	P->powerAfter = 0;
 
 	sprintf(str, "lambda : %.6e [m], n_0 : %.4f", lambda, P->n_0);
 	if (io) fprintf(fp, "%s\n", str);
@@ -1405,7 +1404,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		}
 		P->precisePower = E0rawpow * (double)s * s;
 		P->EfieldPower = 0;
-		P->precisePowerDiff = 0;
+		P->powerBefore = 0;
+		P->powerAfter = 0;
 		sprintf(str, "sweep %d / %d : P_in = %g [W]", isweep + 1, nsweep, Pin);
 		fprintf(stdout, "%s\n", str);
 	}
@@ -1647,6 +1647,12 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	struct debug *D = &D_var;
 	struct debug *D_dev;
 	createDeviceStructs(P, &P_dev, D, &D_dev);
+	floatcomplex *d_n_in;   // デバイス側の屈折率 (1 スライス)
+	{
+		struct parameters P_now;
+		CUDA_CHECK(cudaMemcpy(&P_now, P_dev, sizeof(struct parameters), cudaMemcpyDeviceToHost));
+		d_n_in = P_now.n_in;
+	}
 
 	// カーネル起動パラメータ
 	int temp, nBlocks;
@@ -1672,6 +1678,16 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 
 		const double t0 = cputime();
 
+		// 屈折率が前のスライスと違うときだけデバイスへ送る (テーパ/ツイストは入力断面を参照し続ける)
+		if (!xform) {
+			const size_t nbytes = (size_t)P->Nx * P->Ny * sizeof(floatcomplex);
+			bpmNSlice(bpmNZ, n_mat, iz);
+			if (memcmp(bpmNZ, P->n_in, nbytes) != 0) {
+				memcpy(P->n_in, bpmNZ, nbytes);
+				CUDA_CHECK(cudaMemcpy(d_n_in, P->n_in, nbytes, cudaMemcpyHostToDevice));
+			}
+		}
+
 		// Douglas-Gunn ADI 法による 1 ステップ伝搬
 		substep1a<<<nBlocks, blockDims>>>(P_dev); // xy -> yx
 		substep1b<<<nBlocks, blockDims>>>(P_dev); // yx -> yx
@@ -1686,7 +1702,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		// 次ステップの fieldCorrection が TPA 減衰を打ち消さないよう、
 		// 電力簿記 precisePower も同率で減らす (CPU 版と同一の手順)
 		if (haveTpa) {
-			updatePrecisePower<<<1, 1>>>(P_dev);  // 係留中の precisePowerDiff を先に確定する
+			updatePrecisePower<<<1, 1>>>(P_dev);  // applyMultiplier の吸収を先に確定する
 			bpmBetaSlice(betaSlice, bpmIdZ, tpa_mat, P, iz);
 			CUDA_CHECK(cudaMemcpy(d_beta, betaSlice, (size_t)P->Nx * P->Ny * sizeof(float), cudaMemcpyHostToDevice));
 			CUDA_CHECK(cudaMemset(d_sums, 0, 2 * sizeof(double)));

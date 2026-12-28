@@ -713,6 +713,13 @@ if (WITH_TESTS)
                          --post $<TARGET_FILE:obpm_post>
                          --workdir "${CMAKE_BINARY_DIR}/post_test")
 
+        # 近軸の吸収 : 弱い / 強い吸収と金属・高屈折率差の導波路を、理論値や固有値と比べる
+        add_test(NAME absorption_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_absorption.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/absorption_test")
+
         # 使用メモリ : z の段数に比例する FDTD 用の 3 次元配列を確保しないこと
         add_test(NAME memory_check
                  COMMAND ${Python3_EXECUTABLE}

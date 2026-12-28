@@ -84,6 +84,17 @@ CASES = [
     # ビームの中心は feed の座標そのもの (格子点に丸めない)。1 点の掃引と、無効な load
     ("paraxial_feed_offset", FB, ("feed",),
      ("feed = X 0.33e-6 -0.71e-6 0 1 0 0", "wlsweep = 1", "load = Z 0 0 2e-6 R 50"), 1e-4),
+    # 近軸の吸収 : 弱い損失、金属 (1 ステップで界が消える)、mm 級の領域の端部吸収体
+    ("paraxial_weak_loss", FB, ("material", "refindex"),
+     ("material = 1 2.085136 1e-3 1 0", "material = 1 2.1025 2e-3 1 0", "refindex = 1.45"), 1e-4),
+    ("paraxial_metal", FB, (),
+     ("material = 1 1 2e6 1 0", "geometry = 4 1 9e-6 1 -1 1 -1 1"), 1e-4),
+    ("paraxial_mm", FB, ("xmesh", "ymesh", "beam", "refindex"),
+     ("xmesh = -5e-3 60 5e-3", "ymesh = -5e-3 60 5e-3", "beam = 1e-3", "refindex = 1"), 1e-4),
+    # z で変わる構造 (途中で切れるコア)。屈折率は変わったスライスだけ GPU へ送る
+    ("paraxial_z_varying", FB, ("geometry = 3",),
+     ("geometry = 3 13 -4.1e-6 4.1e-6 -4.1e-6 4.1e-6 0 10e-6",
+      "geometry = 3 13 -4.1e-6 4.1e-6 -4.1e-6 4.1e-6 20e-6 100e-6"), 1e-4),
     # 1 セルしかない軸 (補間が配列の外を読まない)
     ("paraxial_1cell_taper_tpa", FB, ("ymesh",),
      ("ymesh = -15e-6 1 15e-6", "taper = 0.8", "tpa = 3 1e4"), 1e-4),

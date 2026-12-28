@@ -618,6 +618,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     }
 
     bpm_check_reference(io ? fp : NULL, k0, P->n_0, (BPM.n0 > 0) ? 0 : CIMAGF(bpmNPoint(n_mat, bpmCenter(Nx, BPM.symx), bpmCenter(Ny, BPM.symy), 0)));
+    bpm_check_scheme(io ? fp : NULL, k0);
 
     // 位相・損失係数 d = -dz*k0
     P->d = (float)(-P->dz * k0);
@@ -676,10 +677,9 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
 	P->multiplier = (float *)malloc((P->Nx * P->Ny)*sizeof(float));
 
     #ifdef _OPENMP
-    bool useAllCPUs = false;
-    long numThreads = useAllCPUs || omp_get_num_procs() == 1? omp_get_num_procs(): omp_get_num_procs()-1;
+    const long numThreads = omp_get_max_threads();   // -n の値 (main が omp_set_num_threads で設定する)
     #else
-    long numThreads = 1;
+    const long numThreads = 1;
     #endif
     P->b = (floatcomplex *)malloc(numThreads*MAX(P->Nx,P->Ny)*sizeof(floatcomplex));
 
@@ -871,7 +871,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     {
         const double Lx = Xn[Nx] - Xn[0];
         const double Ly = Yn[Ny] - Yn[0];
-        w0 = (BPM.w0 > 0) ? BPM.w0 : 0.25 * MIN(Lx, Ly);  // ビームウェスト
+        // ビームウェスト (対称境界がある軸は全領域の幅で決める)
+        w0 = (BPM.w0 > 0) ? BPM.w0 : 0.25 * MIN(BPM.symx ? (2 * Lx) : Lx, BPM.symy ? (2 * Ly) : Ly);
         if (BPM.center) {
             xc0 = BPM.x0;
             yc0 = BPM.y0;
@@ -1411,7 +1412,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     }
 
     P->EfieldPower = 0;
-    P->precisePowerDiff = 0;
+    P->powerBefore = 0;
+    P->powerAfter = 0;
     sprintf(str, "lambda : %.6e [m], n_0 : %.4f", lambda, P->n_0);
     if (io) fprintf(fp, "%s\n", str);
     fprintf(stdout, "%s\n", str);
@@ -1444,7 +1446,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         }
         P->precisePower = E0rawpow * (double)s * s;
         P->EfieldPower = 0;
-        P->precisePowerDiff = 0;
+        P->powerBefore = 0;
+        P->powerAfter = 0;
         sprintf(str, "sweep %d / %d : P_in = %g [W]", isweep + 1, nsweep, Pin);
         fprintf(stdout, "%s\n", str);
     }
@@ -1738,7 +1741,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         // 次ステップの fieldCorrection (= sqrt(precisePower/EfieldPower)) が
         // TPA 減衰を打ち消さないよう、電力簿記 precisePower も同率で減らす。
         if (haveTpa) {
-            updatePrecisePower(P);  // 係留中の precisePowerDiff を先に確定する
+            updatePrecisePower(P);  // applyMultiplier の吸収を先に確定する
             bpmBetaSlice(betaSlice, bpmIdZ, tpa_mat, P, iz);
             double pb = 0, pa = 0;
             for (int iy = 0; iy < P->Ny; iy++) {
@@ -2125,7 +2128,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         }
         // モード結合率 (nModesFound x ntr) : overlap[m][t] は z = z[t] における
         // モード m+1 のパワー占有率。/modes/neff と同じモード順序。
-        if (trOverlap) {
+        if (trOverlap && (nModesFound > 0)) {
             hsize_t ov_dims[2] = {(hsize_t)nModesFound, (hsize_t)ntr};
             dataspace_id = H5Screate_simple(2, ov_dims, NULL);
             dataset_id = H5Dcreate(trace_group_id, "overlap", H5T_NATIVE_DOUBLE, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
