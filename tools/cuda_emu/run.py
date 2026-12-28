@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """obpm_cuda を GPU 無しで実行し、CPU 版 obpm と数値を比較する (Linux + gcc 専用)
 
-  python3 tools/cuda_emu/run.py [--work <dir>] [--obpm bin/obpm] [--only <名前>] [入力.ofd ...]
+  python3 tools/cuda_emu/run.py [--work <dir>] [--obpm bin/obpm] [--only <名前>] [--asan] [入力.ofd ...]
   python3 tools/cuda_emu/run.py --mpi [--work <dir>] [--obpm bin/obpm_mpi]   # MPI 版 (FDTD)
 
 仕組み : .cu のカーネル起動 `k<<<g, b>>>(args)` を関数呼び出しに書き換え、CUDA ランタイムの
@@ -11,6 +11,9 @@
 
 --mpi では obpm_cuda_mpi を同じ方法でビルドし、obpm_mpi との比較を tools/check_mpi_ranks.py に
 任せる (領域分割を変えて実行する)。
+
+--asan は AddressSanitizer を付けてビルドし、ホスト・デバイスの配列外アクセスでその場で止める。
+未初期化の変数には、常に決まった値 (大きな負の数) を入れてビルドする。
 
 分かること   : CUDA 版の式・配列の添字・転送の向き・ホスト側の配線が CPU 版と一致するか、
                ホストからデバイスメモリへの直接アクセス、未初期化の読み出し
@@ -30,6 +33,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+ASAN = False
 
 CU = ["bpm/FDBPMpropagator.cu", "bpm/wabpm.cu", "src/cuda_Main.cu"] + [
     f"cuda/{n}.cu" for n in ("check_gpu", "cuda_memory", "info_gpu",
@@ -127,7 +131,7 @@ def build(work, mpi=False):
     if mpi:
         cu = cmake_list("CUDA_SOURCES2", r"cuda/\S+\.cu") + ["src/cuda_mpi_Main.cu"] + sorted(
             "cuda_mpi/" + f for f in os.listdir(os.path.join(ROOT, "cuda_mpi")) if f.endswith(".cu"))
-    obj = os.path.join(work, "obj_mpi" if mpi else "obj")
+    obj = os.path.join(work, ("obj_mpi" if mpi else "obj") + ("_asan" if ASAN else ""))
     os.makedirs(obj, exist_ok=True)
     launch = re.compile(r"(\w+)\s*<<<(.+?)>>>\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*;")
     emu = f"-D__CUDACC__ -D__NVCC__ -include {HERE}/emu_cuda.h"
@@ -166,17 +170,23 @@ def build(work, mpi=False):
     # 模擬用ヘッダ (thrust/complex.h, cuComplex.h) を本物より先に見つけさせる
     inc = [f"-I{HERE}", f"-I{ROOT}/include", f"-I{ROOT}/cuda"] + [a for a in h5 if a.startswith(("-I", "-D"))] + eig
 
+    # 未初期化の変数に決まった値 (大きな負の数) を入れて、偶然動くのを防ぐ (GCC 12 以降)
+    pat = "-ftrivial-auto-var-init=pattern"
+    chk = [pat] if sh(["g++", pat, "-x", "c++", "-c", "/dev/null", "-o", os.devnull]).returncode == 0 else []
+    if ASAN:
+        chk += ["-fsanitize=address", "-g"]
+
     def cc(job):
         o = os.path.join(obj, os.path.basename(job[1]) + ".o")
-        r = sh(job[0].split() + ["-O2", "-w", "-fopenmp"] + inc + ["-c", job[1], "-o", o])
+        r = sh(job[0].split() + ["-O2", "-w", "-fopenmp"] + chk + inc + ["-c", job[1], "-o", o])
         return o, r.stderr if r.returncode else ""
 
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         res = list(ex.map(cc, jobs))
     err = "".join(e for _, e in res)
-    exe = os.path.join(work, "obpm_mpi_emu" if mpi else "obpm_emu")
+    exe = os.path.join(work, ("obpm_mpi_emu" if mpi else "obpm_emu") + ("_asan" if ASAN else ""))
     if not err:
-        r = sh(["g++", "-fopenmp"] + [o for o, _ in res] + ["-o", exe]
+        r = sh(["g++", "-fopenmp"] + (["-fsanitize=address"] if ASAN else []) + [o for o, _ in res] + ["-o", exe]
                + [a for a in h5 if a.startswith(("-L", "-l", "-W"))] + ["-lm"])
         err = r.stderr if r.returncode else ""
     if err:
@@ -250,8 +260,11 @@ def main():
     ap.add_argument("--obpm", help="比較する CPU 版 (既定 bin/obpm、--mpi では bin/obpm_mpi)")
     ap.add_argument("--mpi", action="store_true", help="MPI 版 (obpm_cuda_mpi) を obpm_mpi と比較する")
     ap.add_argument("--only", default="", help="この文字列を名前に含むケースだけ実行する")
+    ap.add_argument("--asan", action="store_true", help="AddressSanitizer 付きでビルドする")
     ap.add_argument("inputs", nargs="*")
     args = ap.parse_args()
+    global ASAN
+    ASAN = args.asan
     work = os.path.abspath(args.work)
     obpm = os.path.abspath(args.obpm or os.path.join(ROOT, "bin", "obpm_mpi" if args.mpi else "obpm"))
     emu = build(work, args.mpi)
@@ -261,7 +274,7 @@ def main():
                                 "--bin", emu, "--ref-bin", obpm, "--work", os.path.join(work, "case_mpi")])
     cases = ([(os.path.splitext(os.path.basename(p))[0], p, None, None, 1e-4) for p in args.inputs]
              or [c for c in CASES if args.only in c[0]])
-    env = dict(os.environ, OMP_NUM_THREADS="1")
+    env = dict(os.environ, OMP_NUM_THREADS="1", ASAN_OPTIONS="detect_leaks=0:use_sigaltstack=0")
 
     def one(case):
         d = os.path.join(work, "case", case[0])

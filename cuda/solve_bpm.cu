@@ -633,6 +633,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 
 	// 複素屈折率分布 : ホスト・デバイスとも 1 スライスだけを持ち、z で変わる構造では変わったスライスだけを
 	// 送り直す (全スライスを置くと z の段数に比例して GPU メモリを使う)
+	P->Nx_n = Nx;
+	P->Ny_n = Ny;
 	P->Nz_n = 1;
 	P->dz_n = P->dz;
 	P->n_in = (floatcomplex *)malloc((size_t)P->Nx_n * P->Ny_n * sizeof(floatcomplex));
