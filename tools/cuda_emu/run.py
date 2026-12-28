@@ -239,8 +239,9 @@ def compare(pa, pb):
             x, y = a[k][()].astype(float), b[k][()].astype(float)
             if x.shape != y.shape:
                 return float("inf"), "形状: " + k, 0
-            # ビーム中心は 0 付近の値になるので、座標の大きさ (um) を尺度にする
-            ref = max(np.abs(x).max(), 1e-6 if "centroid" in k else 1e-300)
+            # 対称性で 0 になる量は丸めの残りしか入らず、比を取ると CPU の違いだけで不一致になるので、尺度に下限を設ける。
+            # ビーム中心は座標の大きさ (um)、モードとの重なり (0 〜 1) は 1e-6 (許容値 1e-6 なら 1e-12 の差まで検出する)
+            ref = max(np.abs(x).max(), 1e-6 if ("centroid" in k or "overlap" in k) else 1e-300)
             d = float(np.abs(x - y).max() / ref)
             n += 1
             if np.isnan(d):      # NaN は後続の値で上書きされないよう無限大として扱う
