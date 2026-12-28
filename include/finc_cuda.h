@@ -20,5 +20,9 @@ static void finc_cuda(
 	const real_t ex = (at * at < 16) ? (real_t)exp(-at * at) : 0;
 	//const real_t ex = (real_t)exp(-at * at);
 	*fi = at * ex * fc;
-	*dfi = dt * ai * (1 - 2 * at * at) * ex * fc;
+
+	// dfi は E^n - E^(n-1) の代わりなので、中央の時刻 t - dt/2 の微分をとる
+	const real_t am = ai * (t - ((real_t)0.5 * dt));
+	const real_t em = (am * am < 16) ? (real_t)exp(-am * am) : 0;
+	*dfi = dt * ai * (1 - 2 * am * am) * em * fc;
 }

@@ -21,5 +21,9 @@ static inline void finc(
 	const double ex = (at * at < 16) ? exp(-at * at) : 0;
 	//const double ex = exp(-at * at);
 	*fi = (real_t)(at * ex * fc);
-	*dfi = (real_t)(dt * ai * (1 - 2 * at * at) * ex * fc);
+
+	// dfi は E^n - E^(n-1) の代わりなので、中央の時刻 t - dt/2 の微分をとる
+	const double am = ai * (t - (0.5 * dt));
+	const double em = (am * am < 16) ? exp(-am * am) : 0;
+	*dfi = (real_t)(dt * ai * (1 - 2 * am * am) * em * fc);
 }
