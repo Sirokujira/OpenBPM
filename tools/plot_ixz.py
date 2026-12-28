@@ -78,6 +78,8 @@ def main():
         yn = f["/metadata/Yn"][:] if "/metadata/Yn" in f else None
         zn = f["/metadata/Zn"][:] if "/metadata/Zn" in f else None
         frame_interval = read_scalar(f, "/metadata/frame_interval", 0)
+        # 入射電力。/trace/power の先頭は第 1 ステップ後の値なので、無い古いファイルでだけ代用する
+        power_in = read_scalar(f, "/metadata/power_in", 0)
         trace = {}
         if "/trace" in f:
             for k in ("z", "power", "peak", "centroid_x", "centroid_y", "width_x", "width_y"):
@@ -107,9 +109,11 @@ def main():
             return [node[0] * 1e6, node[-1] * 1e6]
         return [-n / 2 * d * 1e6, n / 2 * d * 1e6]
 
-    def scale(I):
+    def scale(I, ref=None):
+        """dB 表示 (ref が 0 dB。省略時はその図の最大値)"""
         if args.db:
-            ref = I.max() if I.max() > 0 else 1.0
+            ref = I.max() if ref is None else ref
+            ref = ref if ref > 0 else 1.0
             return 10 * np.log10(np.maximum(I / ref, 1e-8))
         return I
 
@@ -190,7 +194,7 @@ def main():
             #   なることがある。生値のまま描くと matplotlib が数値ノイズまで
             #   拡大表示して「激しく振動している」ように見えるため、入口で
             #   正規化して 0 を含む縦軸で描く (伝搬損失として読める形にする)。
-            ("power",      "power P(z)/P(0)",        1.0,  None, True),
+            ("power",      "power P(z)/P(in)" if power_in else "power P(z)/P(first)", 1.0, None, True),
             ("peak",       "peak |E|^2 (norm.)",     1.0,  None, True),
             ("centroid_x", "centroid [um]",          1e6,  "centroid_y", False),
             ("width_x",    "beam width 2sigma [um]", 1e6,  "width_y", False),
@@ -202,7 +206,7 @@ def main():
             def prep(k):
                 v = trace[k] * sc
                 if norm:
-                    v0 = v[0]
+                    v0 = power_in if (k == "power" and power_in) else v[0]
                     return (v / v0) if v0 != 0 else v
                 return v
             ax.plot(zum, prep(key), label=key)
@@ -303,13 +307,14 @@ def main():
         nfr = frames.shape[0]
         vmax = frames.max()
         fig, ax = plt.subplots(figsize=(6, 5))
-        im = ax.imshow(scale(frames[0]), origin="lower", extent=extent_xy(),
+        # 0 dB はフレームごとではなく全体の最大値 (減衰が見えるように)
+        im = ax.imshow(scale(frames[0], frames.max()), origin="lower", extent=extent_xy(),
                        cmap="inferno",
                        vmin=(-80 if args.db else 0),
                        vmax=(0 if args.db else vmax))
         ax.set_xlabel(f"x [{unit}]")
         ax.set_ylabel(f"y [{unit}]")
-        fig.colorbar(im, ax=ax)
+        fig.colorbar(im, ax=ax, label="dB (max of all frames)" if args.db else None)
 
         def frame_z_um(i):
             if frames_z is not None:
@@ -320,7 +325,7 @@ def main():
             return i, "frame"
 
         def update(i):
-            im.set_data(scale(frames[i]))
+            im.set_data(scale(frames[i], frames.max()))
             z, zu = frame_z_um(i)
             ax.set_title(f"|E(x, y)|^2  z = {z:.1f} {zu}")
             return [im]

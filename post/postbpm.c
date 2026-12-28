@@ -236,6 +236,27 @@ static void tracePage(int nz, const double *z,
 	ev2dlib_Yaxis(py0, py1, px0, 0.8 * fs, str, smax, ylabel);
 }
 
+/* 等高線の節点 : セル b 個ずつの平均をブロックの中心に置き、両端は枠まで延ばす。
+   u : 0 〜 1 の位置、id : 値を取るブロック (要素数はブロック数 + 2)。戻り値は節点数。
+   shift : セルの中心から値のある位置まで (セル単位)。伝搬マップの行 iz は
+   ステップ実行後 = セルの終端の値なので 0.5 */
+static int contourNodes(int n, int b, double shift, double u[], int id[])
+{
+	const int nb = (n + b - 1) / b;
+	int m = 0;
+	u[m] = 0;
+	id[m++] = 0;
+	for (int k = 0; k < nb; k++) {
+		const double c = ((0.5 * ((double)(k * b) + MIN((k + 1) * b, n))) + shift) / n;
+		if (c > 1 - 1e-9) break;
+		u[m] = c;
+		id[m++] = k;
+	}
+	u[m] = 1;
+	id[m++] = nb - 1;
+	return m;
+}
+
 /* dB スケールの等高線ページを1枚描く (data は行 = 縦軸, 列 = 横軸)。
    equal = 1 なら縦横の縮尺を揃える (断面図用。円が円に見える)。
    伝搬マップは z が桁違いに長いので枠いっぱいに描く (equal = 0) */
@@ -267,12 +288,14 @@ static void contourPage(const double *src, int nrow, int ncol, int equal,
 		}
 	}
 
-	double **z = (double **)malloc((cols + 1) * sizeof(double *));
-	double *zbuf = (double *)malloc((size_t)(cols + 1) * (rows + 1) * sizeof(double));
-	double *xg = (double *)malloc((cols + 1) * sizeof(double));
-	double *yg = (double *)malloc((rows + 1) * sizeof(double));
-	if ((z == NULL) || (zbuf == NULL) || (xg == NULL) || (yg == NULL)) {
-		free(z); free(zbuf); free(xg); free(yg); free(data);
+	double **z = (double **)malloc((cols + 2) * sizeof(double *));
+	double *zbuf = (double *)malloc((size_t)(cols + 2) * (rows + 2) * sizeof(double));
+	double *xg = (double *)malloc((cols + 2) * sizeof(double));
+	double *yg = (double *)malloc((rows + 2) * sizeof(double));
+	int *ic = (int *)malloc((cols + 2) * sizeof(int));
+	int *jr = (int *)malloc((rows + 2) * sizeof(int));
+	if ((z == NULL) || (zbuf == NULL) || (xg == NULL) || (yg == NULL) || (ic == NULL) || (jr == NULL)) {
+		free(z); free(zbuf); free(xg); free(yg); free(ic); free(jr); free(data);
 		return;
 	}
 
@@ -293,19 +316,15 @@ static void contourPage(const double *src, int nrow, int ncol, int equal,
 			py1 = py0 + (sx * (ymax - ymin));
 		}
 	}
-	for (int i = 0; i <= cols; i++) {
-		xg[i] = px0 + (px1 - px0) * MIN(i * bc, ncol) / ncol;
-	}
-	for (int j = 0; j <= rows; j++) {
-		yg[j] = py0 + (py1 - py0) * MIN(j * br, nrow) / nrow;
-	}
+	const int nx = contourNodes(ncol, bc, 0, xg, ic);
+	const int ny = contourNodes(nrow, br, equal ? 0 : 0.5, yg, jr);
+	for (int i = 0; i < nx; i++) xg[i] = px0 + ((px1 - px0) * xg[i]);
+	for (int j = 0; j < ny; j++) yg[j] = py0 + ((py1 - py0) * yg[j]);
 	/* ev2dlib_contour は z[i][j] (i: 横, j: 縦) の節点値を期待する */
-	for (int i = 0; i <= cols; i++) {
-		z[i] = &zbuf[(size_t)i * (rows + 1)];
-		for (int j = 0; j <= rows; j++) {
-			const int ci = (i < cols) ? i : cols - 1;
-			const int rj = (j < rows) ? j : rows - 1;
-			const double v = data[(size_t)rj * cols + ci];
+	for (int i = 0; i < nx; i++) {
+		z[i] = &zbuf[(size_t)i * (rows + 2)];
+		for (int j = 0; j < ny; j++) {
+			const double v = data[(size_t)jr[j] * cols + ic[i]];
 			double db = 10.0 * log10((v > 0 ? v : 1e-30) / peak);
 			if (db < -BPM_DB_RANGE) db = -BPM_DB_RANGE;
 			z[i][j] = db;
@@ -313,7 +332,7 @@ static void contourPage(const double *src, int nrow, int ncol, int equal,
 	}
 
 	ev2d_newPage();
-	ev2dlib_contour(cols, rows, xg, yg, z, -BPM_DB_RANGE, 0.0, 1);
+	ev2dlib_contour(nx - 1, ny - 1, xg, yg, z, -BPM_DB_RANGE, 0.0, 1);
 	ev2d_setColor(0, 0, 0);
 	ev2d_drawRectangle(px0, py0, px1, py1);
 
@@ -335,6 +354,8 @@ static void contourPage(const double *src, int nrow, int ncol, int equal,
 	free(zbuf);
 	free(xg);
 	free(yg);
+	free(ic);
+	free(jr);
 }
 
 int plot2dBpm(void)
@@ -369,14 +390,17 @@ int plot2dBpm(void)
 			fclose(fp);
 		}
 
-		/* サマリ: 入口/出口の断面パワー比 (伝搬損失の目安)。
+		/* サマリ: 入射電力に対する出口の断面パワーの比 (伝搬損失の目安)。
 		   Ixz は中央の 1 行だけなので、その和では回折や横ずれまで損失に見える。
-		   断面全体を積分した /trace/power を使う */
+		   断面全体を積分した /trace/power を使う。/trace/power の先頭は第 1 ステップ後の値で、
+		   入射電力ではない (/metadata/power_in。無い古いファイルでは先頭との比を表示する) */
 		printf("BPM: propagation map %d x %d", nz, nx);
 		hsize_t np = 0;
 		double *p = read1d(file, "/trace/power", &np);
 		if ((p != NULL) && (np > 0) && (p[0] > 0)) {
-			printf(", P(end)/P(start) = %.4f", p[np - 1] / p[0]);
+			const double pin = readScalar(file, "/metadata/power_in", 0);
+			if (pin > 0) printf(", P(end)/P(in) = %.4f", p[np - 1] / pin);
+			else         printf(", P(end)/P(first step) = %.4f", p[np - 1] / p[0]);
 		}
 		printf("\n");
 		free(p);

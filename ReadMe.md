@@ -129,15 +129,17 @@ cmake --build build -j
 python3 tools/plot_ixz.py time_series_data.h5 [--db] [--prefix out] [--fps 15]
 ```
 
-- `*_ixz.png` : 伝搬マップ `/field/Ixz` のヒートマップ
+- `*_ixz.png`, `*_iyz.png` : 伝搬マップ `/field/Ixz`, `/field/Iyz` のヒートマップ
 - `*_final.png` : 最終電界 `|E(x,y)|^2` と屈折率分布
-- `*_trace.png` : z ごとのスカラー推移 (`/trace` : 断面パワー・ピーク強度・重心・ビーム幅)
+- `*_final_xy.png` : 最終電界の Ex / Ey 成分 (`polarization = full` の場合のみ)
+- `*_trace.png` : z ごとのスカラー推移 (`/trace` : 断面パワー・ピーク強度・重心・ビーム幅)。断面パワーは
+  入射電力 (`/metadata/power_in`) に対する比
 - `*_overlap.png` : 各導波モードへのパワー占有率の z 推移 (`/trace/overlap`。
   入力に `modes = <nModes>` を指定した場合のみ)
 - `*_modes.png` : 導波モード形状と neff (入力に `modes = <nModes>` を指定して
   `/modes` を出力した場合のみ)
 - `*_prop.gif` : `|E(x,y)|^2` の伝搬アニメーション (入力に `frames = <interval>` を
-  指定して `/field/frames` を記録した場合のみ)
+  指定して `/field/frames` を記録した場合のみ)。`--db` の 0 dB は全フレームの最大値
 - `*_phase.gif` : 位相 `arg(E)` の伝搬アニメーション (`frames = <interval> complex` で
   `/field/frames_r`, `/field/frames_i` を記録した場合のみ)
 
@@ -151,15 +153,15 @@ python3 tools/plot_ixz.py time_series_data.h5 [--db] [--prefix out] [--fps 15]
   (CUDA 版もホスト側で同一の解析を実行)。結果は obpm.log (`mode <i> : neff = ...`) と
   HDF5 (`/modes/mode<i>` : Ny×Nx 実数場、`/modes/neff`) に出力されます。
   解析は入力断面 (z 始端) の屈折率分布に対して行い、曲げ (bend) は反映しません。
-  半ベクトルの直交化は近似となるためスカラー演算子で解析します。
+  `polarization = x / y / full` では半ベクトル / 完全ベクトルの演算子で解析します。
 - `excite` を付けると入射ビームがガウシアンではなく数値的に厳密な基本モードに
   置き換わります (モード整合励振)。サンプル `data/sample/fiber_modes.ofd` では
-  LP01 の neff = 1.447167 が分散方程式の厳密解と一致し、電力保存が
+  LP01 の neff = 1.447140 (分散方程式の厳密解 1.447167、差 2.7e-5) で、電力保存が
   T = 0.99999 (ガウシアン励振では 0.99987) に向上します。
 - `modes` 指定時は伝搬中の**モード結合率** η_m(z) も `/trace/overlap` に記録されます。
   「基本モードにどれだけパワーが残っているか」を z の関数として GUI 表示できます
   (`tools/plot_ixz.py` の `*_overlap.png`)。`fiber_modes.ofd` では
-  `excite` 指定時 η_1 ≈ 0.9993、ガウシアン励振では η_1 ≈ 0.9944 となります。
+  `excite` 指定時 η_1 ≈ 0.9997、ガウシアン励振では η_1 ≈ 0.9944 となります。
 - `include/bpm/allset.hpp` の `findModes()` (BPM-MATLAB 互換 API) も同じソルバを
   使用します。
 
@@ -250,6 +252,7 @@ BPM を適用したサンプル (波長 1.55um):
   `/field/Iyz` : 伝搬マップ |E(x=Nx/2, y, z)|^2 (Nz x Ny)
   (対称境界を使う軸では Nx/2, Ny/2 の代わりに鏡像面に接するセル 0)、
   `/metadata/lambda`, `/metadata/n_0`, `/metadata/beam_w0` : BPM パラメータ、
+  `/metadata/power_in` : 入射電力 (z 始端の断面パワー。`/trace/power` と同じ定義。`powersweep` では最終点)、
   `/metadata/mode_neff` : モード励振 (`launch = mode`) 時の実効屈折率
   (ガウシアン励振では 0))。
   `polarization = full` (完全ベクトル) 指定時は `/field/Efinal_r`, `/field/Efinal_i` が
@@ -281,7 +284,7 @@ RSoft BeamPROP もモニタ値を Z 軸に対して表示します。z を時間
 | ルート `/` | `marching_steps` | 伝搬ステップ数 |
 | ルート `/` | `time_dependent` | `0` |
 | `/trace` グループ | `axis` / `axis_values` / `npoints` | `z` / `/trace/z` / ステップ数 |
-| 各データセット | `long_name` / `units` / `dims` / `coordinates` | 例: `z,x` と `/trace/z /metadata/Xc` |
+| `/field`・`/trace`・`/modes` の各データセット | `long_name` / `units` / `dims` / `coordinates` | 例: `z,x` と `/trace/z /metadata/Xc`。`tpa` / `powersweep` 使用時の `units` は電力 `W`、強度 `W/m^2`、界 `sqrt(W)/m`、それ以外は `arb. unit` |
 
 GUI や汎用ビューアは `marching_axis` と `marching_axis_values` を見れば、
 `Ntime` を参照せずに横軸を決められます。
@@ -304,7 +307,7 @@ z ステップごとの断面統計量を 1 次元配列 (長さ = 伝搬ステ�
 | データセット | 内容 |
 |---|---|
 | `/trace/z` | 断面位置 z [m] (t 番目のステップ実行後) |
-| `/trace/power` | 断面の総パワー ∫∫\|E\|^2 dA (`tpa`/`powersweep` 使用時は [W]) |
+| `/trace/power` | 断面の総パワー ∫∫\|E\|^2 dA (`tpa`/`powersweep` 使用時は [W])。先頭は第 1 ステップ後の値で、入射電力は `/metadata/power_in`。`obpm_post` の `P(end)/P(in)` はこの 2 つの比 |
 | `/trace/peak` | \|E\|^2 の最大値 |
 | `/trace/centroid_x`, `/trace/centroid_y` | 強度重心 [m] |
 | `/trace/width_x`, `/trace/width_y` | 強度の 2 次モーメント幅 2σ [m] |
@@ -330,7 +333,7 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 
 | キーワード | 形式 | 意味 |
 |---|---|---|
-| `beam` | `beam = <w0[m]> [<x0[m]> <y0[m]>]` | 入射ガウシアンビームのウェスト (1/e^2 強度半径) と中心。中心省略時は `feed` 位置 (なければ領域中心) |
+| `beam` | `beam = <w0[m]> [<x0[m]> <y0[m]>]` | 入射ガウシアンビームのウェスト (1/e^2 強度半径) と中心。`beam` 省略時のウェストは横方向の領域幅の短い方の 1/4。中心省略時は `feed` に書いた座標 (なければ領域中心) |
 | `refindex` | `refindex = <n0>` | BPM の参照屈折率。省略時は領域中心の材料から自動取得 |
 | `bend` | `bend = <RoC[m]> [<dir[deg]> [<rho_e>]]` | 曲げ半径 (等価屈折率法 n_eq = n*exp(x/RoC))。dir は曲げ方向 (0 = +x)、rho_e は弾性光学係数。省略時は直線 |
 | `polarization` | `polarization = <scalar\|x\|y>` / `polarization = full [<角度[deg]>]` | 半ベクトル BPM の偏波方向。x/y 指定時は偏波方向の界面で D 法線成分連続 (Stern 差分) を反映。省略時はスカラー。`full` は**完全ベクトル BPM** (Ex/Ey を交差項 Pxy/Pyx で結合。入射は偏波角で Ex = cos, Ey = sin に分配、既定 0 = x)。`launch = mode 0` 単独と併用すると完全ベクトルの基本モード (HE11 型) で励振する (高次モード・重ね合わせも完全ベクトルのモードを使う。番号は `launch` の行を参照)。`symmetry` との併用は偏波角 0 / 90 度だけ (それ以外は入力エラー)。空気クラッド級の高コントラスト 2D 構造では、ガウシアン励振で偽の成長モードが出るため `evdamp` を併用する。CUDA 版も対応 (実機未検証) |
@@ -341,11 +344,11 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 | `taper` | `taper = <ratio>` | 出口での横方向スケール比 (入口 = 1)。屈折率分布を z に沿って相似縮小/拡大する (座標変換)。省略時 1 |
 | `twist` | `twist = <rate[deg/m]>` | 導波路のツイスト率。屈折率分布を z に沿って回転させる。省略時 0 |
 | `symmetry` | `symmetry = <x\|y\|xy> [sym\|anti]` | 対称境界。指定軸のメッシュ始端を鏡像面とし計算領域を 1/2〜1/4 に削減 (既定 sym)。**メッシュ・出力とも半領域**になる。`polarization = full` では sym / anti は入射偏波の成分 (0 度なら Ex、90 度なら Ey) の対称性で、もう一方の成分は逆になる。省略時は対称境界なし |
-| `ripfile` | `ripfile = <path>` | 屈折率分布の直接入力 (geometry の代わりに使用)。`.csv` は 2D (Ny 行 x Nx 列の実数 n、z 不変)、`.h5`/`.hdf5` はデータセット `/rip/n` (2D: Ny x Nx / 3D: Nz x Ny x Nx)。寸法はメッシュと厳密一致。相対パスは入力 .ofd のディレクトリ基準でも解決。TPA の β は従来どおり geometry の材料 ID から決まる。省略時は geometry から構築 (従来動作) |
+| `ripfile` | `ripfile = <path>` | 屈折率分布の直接入力 (geometry の代わりに使用)。`.csv` は 2D (Ny 行 x Nx 列の実数 n、z 不変。行数・列数が違えばエラー)、`.h5`/`.hdf5` はデータセット `/rip/n` (2D: Ny x Nx / 3D: Nz x Ny x Nx)。寸法はメッシュと厳密一致。相対パスは入力 .ofd のディレクトリ基準でも解決。TPA の β は従来どおり geometry の材料 ID から決まる。省略時は geometry から構築 (従来動作) |
 | `pml` | `pml = <width[m]> [<R0>]` | 横方向境界の PML (複素座標伸長)。`width` = 層厚 [m] (4 辺の内側に確保)、`R0` = 目標往復振幅反射率 (既定 `1e-20`、かすめ入射 kx = k0·n0 基準で `sigma_max = -(m+1)ln(R0)/(2 k0 n0 W)`, m = 3)。指定時は従来の端部吸収体を無効化する。省略時は従来の吸収体 (後方互換) |
-| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析 (虚軸伝搬法)。導波条件 (n_clad < neff) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振)。曲げ (`bend`) は反映しない。`polarization = x \| y` では伝搬と同じ**半ベクトルのモード**を求める。`polarization = full` と併用すると**完全ベクトルのモード** (HE / EH / TE / TM) をブロック Davidson 法で求め、Ex を `/modes/mode<i>`、Ey を `/modes/mode<i>_y` に出力する。縮退した 2 偏波は x 偏波・y 偏波の順に揃え、`excite` では偏波角で合成する (`modes = 1` でも有効。楕円コアなど縮退の無い構造では偏波角を無視して警告する。完全ベクトルのモードは互いに厳密には直交しないため、`/trace/overlap` の和は 1 をわずかに超えることがある)。省略時は解析なし |
-| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを虚軸伝搬法 (`bpm/modes.cpp`) で求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化されるため係数は分岐比のみを決める。各モードの位相は、振幅が最大の点 (同じ高さの山が複数あるときは y、x の小さい側) が正の実数になるように揃える。`polarization = full` では番号は**完全ベクトルのモード**の neff 降順 (`/modes/mode<i>` の i − 1。円形コアなら 0, 1 = HE11 の x / y 偏波、続いて TE01 など) で、偏波角が効くのは `mode 0` 単独のときだけ (それ以外で指定すると warning)。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
-| `wlsweep` | `wlsweep = <0\|1>` | 波長掃引。`frequency2` の全点を順に計算し、各波長の透過率を `spectrum.csv` (lambda_m, frequency_Hz, transmission) へ出力する。`/field` と HDF5 メタデータは**最終波長**の結果。省略時 (0) は先頭波長のみ = 従来動作。CUDA 版も対応 (実機未検証) |
+| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析 (虚軸伝搬法)。導波条件 (n_clad < neff) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振。モードが見つからなければ警告を出してガウシアンで励振する)。曲げ (`bend`) は反映しない。`polarization = x \| y` では伝搬と同じ**半ベクトルのモード**を求める。`polarization = full` と併用すると**完全ベクトルのモード** (HE / EH / TE / TM) をブロック Davidson 法で求め、Ex を `/modes/mode<i>`、Ey を `/modes/mode<i>_y` に出力する。縮退した 2 偏波は x 偏波・y 偏波の順に揃え、`excite` では偏波角で合成する (`modes = 1` でも有効。楕円コアなど縮退の無い構造では偏波角を無視して警告する。完全ベクトルのモードは互いに厳密には直交しないため、`/trace/overlap` の和は 1 をわずかに超えることがある)。省略時は解析なし |
+| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを虚軸伝搬法 (`bpm/modes.cpp`) で求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化される (この電力とログの `output power` は面積要素を掛けない Σ\|E\|^2 で、`/trace/power` はこれに dx dy を掛けた値。絶対値は格子に依るので、比で使う)ため係数は分岐比のみを決める。各モードの位相は、振幅が最大の点 (同じ高さの山が複数あるときは y、x の小さい側) が正の実数になるように揃える。`polarization = full` では番号は**完全ベクトルのモード**の neff 降順 (`/modes/mode<i>` の i − 1。円形コアなら 0, 1 = HE11 の x / y 偏波、続いて TE01 など) で、偏波角が効くのは `mode 0` 単独のときだけ (それ以外で指定すると warning)。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
+| `wlsweep` | `wlsweep = <0\|1>` | 波長掃引。`frequency2` の全点を順に計算し、各波長の透過率を `spectrum.csv` (lambda_m, frequency_Hz, transmission) へ出力する (1 点でも出力)。`/field` と HDF5 メタデータは**最終波長**の結果。省略時 (0) は先頭波長のみ = 従来動作。CUDA 版も対応 (実機未検証) |
 | `tpa` | `tpa = <material id> <beta[cm/GW]>` | 材料に二光子吸収 (TPA) 係数 beta を付与 (複数行可)。省略時は線形計算 |
 | `powersweep` | `powersweep = <Pmin[W]> <Pmax[W]> <npoints> [log\|lin]` | 入力パワー掃引 (既定 lin)。`activation_curve.csv` に P_out(P_in) を出力。省略時は従来の単発計算 |
 
@@ -467,7 +470,7 @@ R0 を変えたときの反射率は理論式 `R0^(2 sinθ)` に沿って下が�
   両経路と CUDA 版に実装されています。
 - サンプル: `data/sample/taper_twist.ofd` (矩形コア 8x2um を 0.5 倍に縮小しつつ
   200um で 90 度回転)。出力屈折率分布 `/field/n_out_r` が実際に縮小・回転したもの
-  になり (主軸 89.1 度 / 理論 90 度)、変換は断熱的で電力が保存します (P/P0 = 0.9985)。
+  になり (主軸 90.58 度 / 理論 90 度)、変換は断熱的で電力が保存します (P/P0 = 0.9985)。
 - 検証: 一様媒質では変換を掛けても結果不変 (拡張パスは倍精度で厳密一致)、
   円形コアの taper では出力コア半径が `a*ratio` に一致 (2.08um / 理論 2.05um)。
 
@@ -497,7 +500,7 @@ R0 を変えたときの反射率は理論式 `R0^(2 sinθ)` に沿って下が�
   `T(P_in) = 1 / (1 + beta*(P_in/A_eff)*L)` と比較できます。
 - サンプル: `data/sample/onn_activation.ofd` (fiber.ofd ベースの直線導波路 +
   `tpa = 3 424` + log 掃引 8 点)。全掃引点で上記解析解と ±7% 以内で一致し
-  (最大 +4.1% @ 最深飽和点)、小パワーで線形透過 (T = 0.98)、大パワーで飽和
+  (最大 +3.8% @ 最深飽和点)、小パワーで線形透過 (T = 0.98)、大パワーで飽和
   (T = 0.30) の単調非増加曲線になります。深い飽和 (beta*P*L/A_eff > 3 程度)
   では TPA がモード中心を選択的に焼いて界形状が平坦化するため、固定 A_eff の
   解析解との差が拡大します (平面波近似の限界)。

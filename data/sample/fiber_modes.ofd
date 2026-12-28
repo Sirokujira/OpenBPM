@@ -14,7 +14,7 @@
 #   4. /modes/mode1 (Ny x Nx) と /modes/neff が HDF5 に出力される
 #   5. /trace/overlap (nModes x Nz) にモード結合率 eta_m(z) が出力される。
 #      直線導波路なので eta_1 は z によらずほぼ一定で、
-#        excite 指定時   : eta_1 = 0.9999 (モード整合励振)
+#        excite 指定時   : eta_1 = 0.9997 (モード整合励振)
 #        excite 未指定時 : eta_1 = 0.9944 (ガウシアン近似との不整合ぶん)
 #      beamtilt = 1 0 を加えると eta_1 = 0.9454 となり、ガウシアン近似の
 #      解析値 eta = exp(-(k0*n0*sin(theta)*w0/2)^2) = 0.9440 と 0.15% で一致する

@@ -81,6 +81,12 @@ CASES = [
      ("symmetry = x anti", "symmetry = y sym", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
     ("scalar_wa_sym_taper_tpa", FB, (),
      ("symmetry = x anti", "wideangle = 1", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
+    # ビームの中心は feed の座標そのもの (格子点に丸めない)。1 点の掃引と、無効な load
+    ("paraxial_feed_offset", FB, ("feed",),
+     ("feed = X 0.33e-6 -0.71e-6 0 1 0 0", "wlsweep = 1", "load = Z 0 0 2e-6 R 50"), 1e-4),
+    # 1 セルしかない軸 (補間が配列の外を読まない)
+    ("paraxial_1cell_taper_tpa", FB, ("ymesh",),
+     ("ymesh = -15e-6 1 15e-6", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
 ]
 
 

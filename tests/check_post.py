@@ -2,10 +2,10 @@
 """
 後処理 (obpm_post) の検証。
 
-  1. 電力比 P(end)/P(start) が /trace/power と一致し、自由空間で 1 になること
-     (中央の 1 行だけの和では回折を損失と数えてしまう)
+  1. 電力比 P(end)/P(in) が入射電力 (/metadata/power_in) を基準とし、自由空間で 1、
+     吸収媒質で exp(-2*k0*n''*z) になること (第 1 ステップ後の値や中央の 1 行の和は基準にならない)
   2. 伝搬マップ (Ixz, Iyz)・最終断面・/trace のページが揃うこと
-  3. 断面図の縦横の縮尺が等しいこと (計算領域は 2:1 の長方形)
+  3. 断面図の縦横の縮尺が等しく (計算領域は 2:1 の長方形)、中心対称の入力なら図も中心対称なこと
   4. obpm.out が無くても (-no-fdtd-out) BPM のページが同じ内容で描けること
   5. obpm.out が途中で切れている、別のファイルである、BPM の結果も無い、近傍界の成分名が
      誤っている場合は、終了コード 1 で終わること
@@ -16,7 +16,9 @@
   tests/check_post.py --bin <obpm> --post <obpm_post> [--workdir DIR]
 """
 import argparse
+import cmath
 import json
+import math
 import os
 import re
 import shutil
@@ -80,6 +82,29 @@ def frame(lines):
     return max(x) - min(x), max(y) - min(y)
 
 
+def centroid(lines):
+    """塗られた図形 (背景 = 最も広い色を除く) の重心と枠の中心の差。枠の幅と高さに対する比"""
+    area, color = {}, None
+    for s in lines:
+        v = s.split()
+        if v and v[0] == "-2":
+            color = s
+        elif v and v[0] in ("3", "4"):
+            p = [float(t) for t in v[1:]]
+            x, y = p[0::2], p[1::2]
+            a = abs(sum(x[i - 1] * y[i] - x[i] * y[i - 1] for i in range(len(x)))) / 2
+            t = area.setdefault(color, [0, 0, 0])
+            t[0] += a
+            t[1] += a * sum(x) / len(x)
+            t[2] += a * sum(y) / len(y)
+    back = max(area.values(), key=lambda t: t[0])
+    a, sx, sy = (sum(t[i] for t in area.values() if t is not back) for i in range(3))
+    seg = [[float(v) for v in s.split()[1:]] for s in lines if s.startswith("2 ")][-4:]
+    x, y = [v for s in seg for v in s[0::2]], [v for s in seg for v in s[1::2]]
+    return ((sx / a - (min(x) + max(x)) / 2) / (max(x) - min(x)),
+            (sy / a - (min(y) + max(y)) / 2) / (max(y) - min(y)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
@@ -107,12 +132,17 @@ def main():
     with h5py.File(os.path.join(full, "time_series_data.h5"), "r") as f:
         power = f["/trace/power"][:]
         ixz = f["/field/Ixz"][:]
-    m = re.search(r"P\(end\)/P\(start\) = ([\d.]+)", log)
-    ratio = float(m.group(1)) if m else float("nan")
+        pin = float(f["/metadata/power_in"][()])
+
+    def shown(text):
+        m = re.search(r"P\(end\)/P\(in\) = ([\d.]+)", text)
+        return float(m.group(1)) if m else float("nan")
+
+    ratio = shown(log)
     line = ixz[-1].sum() / ixz[0].sum()
     # 表示は小数 4 桁なので、丸めの幅で比較する
-    check(abs(ratio - power[-1] / power[0]) <= 0.5001e-4 and abs(ratio - 1) < 1e-3 and line < 0.9,
-          "電力比", f"表示 {ratio}、/trace/power {power[-1] / power[0]:.6f} (中央の 1 行の和では {line:.3f})")
+    check(abs(ratio - power[-1] / pin) <= 0.5001e-4 and abs(ratio - 1) < 1e-3 and line < 0.9,
+          "電力比", f"表示 {ratio}、/trace/power {power[-1] / pin:.6f} (中央の 1 行の和では {line:.3f})")
 
     pg = pages(os.path.join(full, "ev.ev2"))
     want = ["BPM propagation map |E(x,z)|^2 [dB]", "BPM propagation map |E(y,z)|^2 [dB]",
@@ -123,8 +153,21 @@ def main():
     if not missing:
         w, h = frame(pg[want[2]])
         check(abs(w / h - XY) < 1e-3 * XY, "断面図の縦横比", f"{w / h:.4f} (計算領域 {XY})")
+        # 粗い格子 (80 x 40 セル) なので、半セルのずれは横 1/160、縦 1/80 になる
+        cx, cy = centroid(pg[want[2]])
+        check(abs(cx) < 1e-3 and abs(cy) < 1e-3, "断面図の中心", f"重心と枠の中心の差 {cx:.1e}, {cy:.1e} (枠に対する比)")
         z = [s for s in pg[want[1]] if s.startswith("z[m]")]
         check(z == ["z[m] : 1.000e-05 - 5.000e-05"], "伝搬マップの z の範囲", str(z))
+
+    # --- 吸収媒質 : 粗い 5 ステップでも、入射電力に対する比は解析解と一致する
+    sigma, w = 300.0, 2 * math.pi * 1.93414489e14
+    n = cmath.sqrt(2.25 - 1j * sigma / (w * 8.8541878128e-12))
+    theory = math.exp(2 * w / 2.99792458e8 * n.imag * 10e-6)
+    d = setup("lossy", OFD.replace("zmesh = 10e-6 20 50e-6", "zmesh = 10e-6 5 20e-6").replace("refindex = 1.0",
+              f"refindex = 1.5\nmaterial = 1 2.25 {sigma} 1 0\ngeometry = 2 1 -1e-3 1e-3 -1e-3 1e-3 0 1e-3"))
+    run([exe, "-n", "2", "-no-fdtd-out", "in.ofd"], d)
+    rc, log = run([post, "in.ofd"], d)
+    check(rc == 0 and abs(shown(log) - theory) < 2e-4, "吸収媒質の電力比", f"表示 {shown(log)}、理論 {theory:.5f}")
 
     # --- obpm.out なし
     h5 = ["time_series_data.h5"]

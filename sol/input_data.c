@@ -27,8 +27,9 @@ static void input_warning(const char *fmt, ...)
 
 
 // 入力キーワードと値の型 (token[2] から順に d : 実数, i : 整数, s : 文字列)。
-// 型を書いていない後続の値は検査しない。mesh は個別に検査する
-static const struct { const char *key, *type; } Keyword[] = {
+// 型を書いていない後続の値は検査しない。mesh は個別に検査する。
+// nmax は値の最大個数 (BPM のキーワードだけ。0 = 検査しない)
+static const struct { const char *key, *type; int nmax; } Keyword[] = {
 	{"title", ""}, {"name", ""},
 	{"xmesh", ""}, {"ymesh", ""}, {"zmesh", ""},
 	{"material", ""}, {"geometry", "iidddddddd"},
@@ -37,10 +38,10 @@ static const struct { const char *key, *type; } Keyword[] = {
 	{"frequency", "ddi"}, {"frequency1", "ddi"}, {"frequency2", "ddi"},
 	{"solver", "iid"}, {"timestep", "d"}, {"pulsewidth", "d"}, {"plot3dgeom", "i"},
 	// BPM
-	{"beam", "ddd"}, {"refindex", "d"}, {"bend", "ddd"}, {"polarization", ""}, {"wideangle", ""},
-	{"evdamp", ""}, {"beamtilt", "dd"}, {"frames", "is"}, {"taper", "d"}, {"twist", "d"},
-	{"ripfile", ""}, {"pml", "dd"}, {"symmetry", ""}, {"modes", "is"}, {"launch", ""},
-	{"wlsweep", "i"}, {"tpa", "id"}, {"powersweep", "ddi"},
+	{"beam", "ddd", 3}, {"refindex", "d", 1}, {"bend", "ddd", 3}, {"polarization", "", 2}, {"wideangle", "", 1},
+	{"evdamp", "", 1}, {"beamtilt", "dd", 2}, {"frames", "is", 2}, {"taper", "d", 1}, {"twist", "d", 1},
+	{"ripfile", "", 1}, {"pml", "dd", 2}, {"symmetry", "", 2}, {"modes", "is", 2}, {"launch", ""},
+	{"wlsweep", "i", 1}, {"tpa", "id", 2}, {"powersweep", "ddi", 4},
 	// 後処理用 (obpm_post が読む)
 	{"matchingloss", ""}, {"freqdiv", ""}, {"plotiter", ""}, {"plotfeed", ""}, {"plotpoint", ""},
 	{"plotsmith", ""}, {"plotzin", ""}, {"plotyin", ""}, {"plotref", ""}, {"plotspara", ""}, {"plotcoupling", ""},
@@ -68,10 +69,19 @@ static int is_number(const char *s, char type)
 static int check_tokens(char *token[], int ntoken, const char *prog, int version)
 {
 	const char *type = NULL;
+	int nmax = 0;
 	for (size_t n = 0; n < sizeof(Keyword) / sizeof(Keyword[0]); n++) {
-		if (!strcmp(token[0], Keyword[n].key)) type = Keyword[n].type;
+		if (!strcmp(token[0], Keyword[n].key)) {
+			type = Keyword[n].type;
+			nmax = Keyword[n].nmax;
+		}
 	}
 	if (type == NULL) return -1;
+	if (!strcmp(token[0], "polarization") && (ntoken > 2) && strcmp(token[2], "full")) nmax = 1;
+	if (!strcmp(token[0], "launch")       && (ntoken > 2) && strcmp(token[2], "mode")) nmax = 1;
+	if ((nmax > 0) && (ntoken - 2 > nmax)) {
+		input_warning("%s : extra value \"%.40s\" is ignored (at most %d).", token[0], token[2 + nmax], nmax);
+	}
 	if (!strcmp(token[0], "material")) {
 		type = (!strcmp(prog, "OpenBPM") && (version < 22)) ? "dddd" : "idddd";
 	}
@@ -453,6 +463,10 @@ int input_data(FILE *fp)
 				xfeed[NFeed]      = atof(token[3]);
 				yfeed[NFeed]      = atof(token[4]);
 				zfeed[NFeed]      = atof(token[5]);
+				if (NFeed == 0) {
+					BPM.feedx = xfeed[0];
+					BPM.feedy = yfeed[0];
+				}
 				Feed[NFeed].volt  = atof(token[6]);
 				Feed[NFeed].delay = atof(token[7]);
 				Feed[NFeed].z0    = atof(token[8]);
@@ -831,6 +845,20 @@ int input_data(FILE *fp)
 					BPM.launchCoef[0] = 1;
 					BPM.launchNModes = 1;
 				}
+				// 同じモードの係数が打ち消し合うと、励振する界が 0 になる
+				double cmax = 0, smax = 0;
+				for (int n = 0; n < BPM.launchNModes; n++) {
+					double sum = 0;
+					for (int k = 0; k < BPM.launchNModes; k++) {
+						if (BPM.launchIdx[k] == BPM.launchIdx[n]) sum += BPM.launchCoef[k];
+					}
+					cmax = MAX(cmax, fabs(BPM.launchCoef[n]));
+					smax = MAX(smax, fabs(sum));
+				}
+				if (smax < 1e-9 * cmax) {
+					printf(errfmt2, strkey);
+					return 1;
+				}
 				BPM.launchMode = BPM.launchIdx[0];
 			}
 			else if (!strcmp(token[2], "gauss")) {
@@ -846,6 +874,10 @@ int input_data(FILE *fp)
 			// wlsweep = <0|1> : 波長掃引 (frequency2 の全点を順に計算する)
 			// 省略時 (0) は先頭周波数のみ = 従来動作
 			BPM.wlsweep = atoi(token[2]);
+			if ((BPM.wlsweep != 0) && (BPM.wlsweep != 1)) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
 		}
 		else if (!strcmp(strkey, "tpa")) {
 			// tpa = <material id> <beta[cm/GW]> : 二光子吸収 (TPA) 係数
@@ -887,6 +919,9 @@ int input_data(FILE *fp)
 			    (PowerSweep.npoints < 1)) {
 				printf(errfmt2, strkey);
 				return 1;
+			}
+			if ((PowerSweep.npoints == 1) && (PowerSweep.pmax > PowerSweep.pmin)) {
+				input_warning("powersweep : only Pmin = %g [W] is computed (npoints = 1).", PowerSweep.pmin);
 			}
 		}
 	}
@@ -1086,7 +1121,9 @@ int input_data(FILE *fp)
 	}
 
 	// load
-	if (nload) {
+	// (BPM では使わないので、材料と形状に変換しない)
+	NLoad = nload;
+	if (nload && !UniformMesh) {
 		setup_load(nload, dload, xload, yload, zload, cload, pload, array_inc);
 	}
 

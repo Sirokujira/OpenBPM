@@ -226,7 +226,7 @@ static void ripLoad(void)
         hid_t space = H5Dget_space(dset);
         const int nd = H5Sget_simple_extent_ndims(space);
         hsize_t dims[3] = {0, 0, 0};
-        H5Sget_simple_extent_dims(space, dims, NULL);
+        if ((nd == 2) || (nd == 3)) H5Sget_simple_extent_dims(space, dims, NULL);
         if (nd == 2) {
             if (((int)dims[0] != Ny) || ((int)dims[1] != Nx)) {
                 fprintf(stderr, "*** ripfile : /rip/n is %dx%d, expected Ny x Nx = %dx%d\n",
@@ -264,7 +264,7 @@ static void ripLoad(void)
             exit(1);
         }
         ripN = (float *)malloc((size_t)NN2 * sizeof(float));
-        long cnt = 0;
+        long cnt = 0, row = 0;
         // 1 行に Nx 個の値が並ぶ。途中で分割すると値が 2 つに割れるので、セル数に応じて確保する
         const int nline = 65536 + (64 * Nx);
         char *line = (char *)malloc((size_t)nline);
@@ -272,6 +272,7 @@ static void ripLoad(void)
             if (line[0] == '#') continue;
             char *q = line;
             char *qe;
+            long col = 0;
             for (;;) {
                 while ((*q == ',') || (*q == ' ') || (*q == '\t')) q++;
                 const double v = strtod(q, &qe);
@@ -282,7 +283,16 @@ static void ripLoad(void)
                     exit(1);
                 }
                 ripN[cnt++] = (float)v;
+                col++;
                 q = qe;
+            }
+            if (col == 0) continue;   // 空行
+            row++;
+            // 総数だけを見ると、Nx と Ny を取り違えた (転置した) ファイルを崩れたまま読んでしまう
+            if (col != Nx) {
+                fprintf(stderr, "*** ripfile : row %ld of \"%s\" has %ld values, expected Ny rows x Nx columns = %d x %d\n",
+                        row, path, col, Ny, Nx);
+                exit(1);
             }
         }
         free(line);
@@ -418,7 +428,7 @@ static bpm_xform_t bpmXform(const struct parameters *P, long izr)
 }
 
 static void bpmXformSource(const bpm_xform_t *X, const struct parameters *P, int ix, int iy,
-                           int *i0, int *j0, double *tx, double *ty)
+                           int *i0, int *j0, int *di, long *dj, double *tx, double *ty)
 {
     const double x = P->dx * (ix - X->x0);
     const double y = P->dy * (iy - X->y0);
@@ -430,6 +440,9 @@ static void bpmXformSource(const bpm_xform_t *X, const struct parameters *P, int
     fy = MIN(MAX(0.0, fy), (P->Ny - 1) * (1.0 - 1e-7));
     *i0 = (int)floor(fx);
     *j0 = (int)floor(fy);
+    // 隣の列・行までの添字の差 (1 セルしかない軸では 0 : 配列の外を読まない)
+    *di = (*i0 + 1 < P->Nx) ? 1 : 0;
+    *dj = (*j0 + 1 < P->Ny) ? P->Nx : 0;
     *tx = fx - *i0;
     *ty = fy - *j0;
 }
@@ -448,12 +461,13 @@ static void bpmBetaSlice(double *beta, id_t *ids, const double *tpa_mat, const s
                 beta[index] = (double)tpa_mat[ids[index]];
                 continue;
             }
-            int i0, j0;
+            int i0, j0, di;
+            long dj;
             double tx, ty;
-            bpmXformSource(&X, P, ix, iy, &i0, &j0, &tx, &ty);
+            bpmXformSource(&X, P, ix, iy, &i0, &j0, &di, &dj, &tx, &ty);
             const id_t *q = &ids[i0 + ((long)j0 * Nx)];
-            beta[index] = (double)(((1 - ty) * (((1 - tx) * tpa_mat[q[0]])  + (tx * tpa_mat[q[1]])))
-                                 + (ty * (((1 - tx) * tpa_mat[q[Nx]]) + (tx * tpa_mat[q[Nx + 1]]))));
+            beta[index] = (double)(((1 - ty) * (((1 - tx) * tpa_mat[q[0]])  + (tx * tpa_mat[q[di]])))
+                                 + (ty * (((1 - tx) * tpa_mat[q[dj]]) + (tx * tpa_mat[q[dj + di]]))));
         }
     }
 }
@@ -505,7 +519,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         struct { int cond; const char *name; } ignored[] = {
             {IPlanewave != 0,          "planewave"},
             {NPoint > 0,               "point (S パラメータ出力はゼロになる)"},
-            {NInductor > 0,            "load"},
+            {NLoad > 0,                "load"},
             {rFeed != 0,               "rfeed"},
             {iABC == 1,                "abc = 1 (PML; BPM は独自の端部吸収体を使用)"},
             {PBCx || PBCy || PBCz,     "pbc"},
@@ -739,6 +753,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     const int    sweep    = (PowerSweep.npoints > 0);
     const int    nsweep   = sweep ? PowerSweep.npoints : 1;
     const int    physcale = (sweep || haveTpa);   // 物理スケーリングの有無
+    // 物理スケーリング (tpa / powersweep) 時は |E|^2 が強度 [W/m^2]、断面の積分が [W] になる
+    const char *unitE = physcale ? "sqrt(W)/m" : "arb. unit";
+    const char *unitI = physcale ? "W/m^2" : "arb. unit";
+    const char *unitP = physcale ? "W" : "arb. unit";
     double        E0rawpow = 0;
     floatcomplex *E0 = NULL;                      // 初期界の保存 (掃引毎の再初期化用)
     // 完全ベクトル (polarization = full) の Ey 成分。Ex は従来どおり P->E1 / P->Efinal。
@@ -859,8 +877,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             yc0 = BPM.y0;
         }
         else if (NFeed > 0) {
-            xc0 = Xn[Feed[0].i];
-            yc0 = Yn[Feed[0].j];
+            xc0 = BPM.feedx;   // 入力した座標 (Feed[0].i, j は FDTD の格子点に丸められている)
+            yc0 = BPM.feedy;
         }
         else {
             // 対称境界がある軸は鏡像面 (メッシュ始端) を既定の中心にする
@@ -1291,6 +1309,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
         }
+        if (BPM.modeExcite && (BPM.launchMode < 0) && (nModesFound == 0)) {
+            sprintf(str, "*** warning : modes = ... excite: mode not found (no guided structure or not converged). Falling back to Gaussian.");
+            if (io) fprintf(fp, "%s\n", str);
+            fprintf(stdout, "%s\n", str);
+        }
     }
 
     // ============================================================
@@ -1527,13 +1550,15 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     double nr, nimag;
                     if (xform) {
                         // 出力格子点に対応する入力断面上の位置を双一次補間で取得
-                        int i0, j0;
+                        int i0, j0, di;
+                        long dj;
                         double tx, ty;
-                        bpmXformSource(&X, P, ix, iy, &i0, &j0, &tx, &ty);
-                        const floatcomplex n00 = bpmNIn[i0     + ((long)j0       * P->Nx)];
-                        const floatcomplex n10 = bpmNIn[i0 + 1 + ((long)j0       * P->Nx)];
-                        const floatcomplex n01 = bpmNIn[i0     + ((long)(j0 + 1) * P->Nx)];
-                        const floatcomplex n11 = bpmNIn[i0 + 1 + ((long)(j0 + 1) * P->Nx)];
+                        bpmXformSource(&X, P, ix, iy, &i0, &j0, &di, &dj, &tx, &ty);
+                        const floatcomplex *q = &bpmNIn[i0 + ((long)j0 * P->Nx)];
+                        const floatcomplex n00 = q[0];
+                        const floatcomplex n10 = q[di];
+                        const floatcomplex n01 = q[dj];
+                        const floatcomplex n11 = q[dj + di];
                         nr    = ((1 - tx) * (1 - ty) * CREALF(n00)) + (tx * (1 - ty) * CREALF(n10))
                               + ((1 - tx) * ty * CREALF(n01))       + (tx * ty * CREALF(n11));
                         nimag = ((1 - tx) * (1 - ty) * CIMAGF(n00)) + (tx * (1 - ty) * CIMAGF(n10))
@@ -1837,7 +1862,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             }
         }
         wlTrans[iwl] = (pinRaw > 0) ? (poutRaw / pinRaw) : 0;
-        if (nwl > 1) {
+        if (BPM.wlsweep) {
             sprintf(str, "wlsweep : lambda = %.6e [m] -> T = %.6f", lambda, wlTrans[iwl]);
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
@@ -1871,7 +1896,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     }
 
     // 波長スペクトル (透過率) の CSV 出力
-    if (nwl > 1) {
+    if (BPM.wlsweep) {
         FILE *fspec = fopen(FN_spectrum, "w");
         if (fspec != NULL) {
             fprintf(fspec, "lambda_m,frequency_Hz,transmission\n");
@@ -1968,7 +1993,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, tmp);
                 h5Annotate(dataset_id, im ? "final electric field Ey (imaginary part, full-vector)"
                                           : "final electric field Ey (real part, full-vector)",
-                           "arb. unit", "y,x", "/metadata/Yc /metadata/Xc");
+                           unitE, "y,x", "/metadata/Yc /metadata/Xc");
                 H5Dclose(dataset_id);
                 H5Sclose(dataspace_id);
                 continue;
@@ -1980,7 +2005,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataspace_id = H5Screate_simple(2, field_dims, NULL);
             dataset_id = H5Dcreate(field_group_id, field_data[n].name, H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, tmp);
-            h5Annotate(dataset_id, field_label[n], (n < 2) ? "arb. unit" : "1",
+            h5Annotate(dataset_id, field_label[n], (n < 2) ? unitE : "1",
                        "y,x", "/metadata/Yc /metadata/Xc");
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);
@@ -1994,7 +2019,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataset_id = H5Dcreate(field_group_id, "Ixz", H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, Ixz);
             h5Annotate(dataset_id, BPM.symy ? "propagation map |E(x, y=0, z)|^2 (next to the mirror plane)"
-                            : "propagation map |E(x, y=Ny/2, z)|^2", "arb. unit",
+                            : "propagation map |E(x, y=Ny/2, z)|^2", unitI,
                        "z,x", "/trace/z /metadata/Xc");
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);
@@ -2007,7 +2032,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataset_id = H5Dcreate(field_group_id, "Iyz", H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, Iyz);
             h5Annotate(dataset_id, BPM.symx ? "propagation map |E(x=0, y, z)|^2 (next to the mirror plane)"
-                            : "propagation map |E(x=Nx/2, y, z)|^2", "arb. unit",
+                            : "propagation map |E(x=Nx/2, y, z)|^2", unitI,
                        "z,y", "/trace/z /metadata/Yc");
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);
@@ -2019,7 +2044,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataspace_id = H5Screate_simple(3, fr_dims, NULL);
             dataset_id = H5Dcreate(field_group_id, "frames", H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, Frames);
-            h5Annotate(dataset_id, "snapshot |E(x,y)|^2 along z", "arb. unit",
+            h5Annotate(dataset_id, "snapshot |E(x,y)|^2 along z", unitI,
                        "frame,y,x", "/field/frames_z /metadata/Yc /metadata/Xc");
             h5AttrLong(dataset_id, "frame_interval_steps", (long)frameInterval);
             H5Dclose(dataset_id);
@@ -2053,7 +2078,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     h5Annotate(dataset_id,
                                (c == 0) ? "snapshot E(x,y) along z (real part)"
                                         : "snapshot E(x,y) along z (imaginary part)",
-                               "arb. unit", "frame,y,x", NULL);
+                               unitE, "frame,y,x", "/field/frames_z /metadata/Yc /metadata/Xc");
                     H5Dclose(dataset_id);
                     H5Sclose(dataspace_id);
                 }
@@ -2074,8 +2099,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             const char *units;
         } trace_data[] = {
             {"z",          trZ,      "cross-section position along the propagation axis", "m"},
-            {"power",      trPower,  "cross-section power (W when tpa/powersweep is used)", "arb. unit"},
-            {"peak",       trPeak,   "peak intensity |E|^2",                    "arb. unit"},
+            {"power",      trPower,  "cross-section power (W when tpa/powersweep is used)", unitP},
+            {"peak",       trPeak,   "peak intensity |E|^2",                    unitI},
             {"centroid_x", trCx,     "intensity centroid x",                    "m"},
             {"centroid_y", trCy,     "intensity centroid y",                    "m"},
             {"width_x",    trWx,     "beam width 2*sigma along x",              "m"},
@@ -2131,6 +2156,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataspace_id = H5Screate_simple(2, mdims, NULL);
             dataset_id = H5Dcreate(modes_group_id, dsname, H5T_NATIVE_FLOAT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, tmp);
+            h5Annotate(dataset_id, (c == 0) ? "guided mode field" : "guided mode field Ey",
+                       "1", "y,x", "/metadata/Yc /metadata/Xc");
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);
             }
@@ -2141,6 +2168,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             dataspace_id = H5Screate_simple(1, ndims, NULL);
             dataset_id = H5Dcreate(modes_group_id, "neff", H5T_NATIVE_DOUBLE, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             status = H5Dwrite(dataset_id, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, modeNeff);
+            h5Annotate(dataset_id, "effective index of each guided mode", "1", "mode", NULL);
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);
         }
@@ -2259,6 +2287,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     // BPM パラメータの書き込み
     {
         const double n_0_d = P->n_0;
+        const double power_in = pinRaw * Dx * Dy;   // 入射電力 (z = 始端)。/trace/power と同じ定義
         const double frame_interval_d = frameInterval;
         struct {
             const char *name;
@@ -2266,6 +2295,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         } bpm_metadata[] = {
             {"lambda",  &lambda},
             {"n_0",     &n_0_d},
+            {"power_in", &power_in},
             {"beam_w0", &w0},
             {"beam_x0", &xc0},
             {"beam_y0", &yc0},
