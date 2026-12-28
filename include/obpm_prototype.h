@@ -114,6 +114,8 @@ extern void        setup_planewave(void);
 extern void        setup_point(const double *, const double *, const double *, const char []);
 extern int         tokenize(char *, const char *, char *[], int);
 extern void        limit_omp_spin(char *argv[]);
+extern int         arg_int(const char *str, int *val);
+extern int         arg_path(const char *str, char *path, size_t size);
 extern double      vfeed(double, double, double);
 extern void        writeout(FILE *);
 

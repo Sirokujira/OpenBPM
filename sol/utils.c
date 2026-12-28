@@ -132,6 +132,32 @@ d_complex_t calcdft(int ntime, const double f[], double freq, double dt, double 
 }
 
 
+// コマンドラインの整数の値。正しければ 0、数値でなければ 1 を返す
+int arg_int(const char *str, int *val)
+{
+	char *end;
+	const long v = strtol(str, &end, 10);
+	if ((end == str) || (*end != '\0') || (v < -1000000000L) || (v > 1000000000L)) {
+		return 1;
+	}
+	*val = (int)v;
+
+	return 0;
+}
+
+
+// コマンドラインのファイル名。正しければ 0、長すぎれば 1 を返す
+int arg_path(const char *str, char *path, size_t size)
+{
+	if (strlen(str) >= size) {
+		return 1;
+	}
+	strcpy(path, str);
+
+	return 0;
+}
+
+
 // OpenMP の待ち方の設定 (Linux + GCC の libgomp だけ。ほかの環境では何もしない)
 //   libgomp のスレッドは待ち合わせのたびに CPU を使ったまま長く待つ (既定 30 万回)。
 //   BPM は 1 ステップの計算が短く待ち合わせが多いので、同時に動く他のプログラムと

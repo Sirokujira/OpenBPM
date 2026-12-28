@@ -177,7 +177,7 @@ static FILE *ripOpen(const char *path)
 {
     FILE *fp = fopen(path, "rb");
     if ((fp == NULL) && (path[0] != '/') && (InputPath[0] != '\0')) {
-        char buf[2048];
+        char buf[PATHSIZE + sizeof(BPM.ripfile)];
         strcpy(buf, InputPath);
         char *sl = strrchr(buf, '/');
         char *bs = strrchr(buf, '\\');
@@ -203,7 +203,7 @@ static void ripLoad(void)
         // HDF5 : /rip/n (2D Ny x Nx または 3D Nz x Ny x Nx)
         hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
         if ((file < 0) && (path[0] != '/') && (InputPath[0] != '\0')) {
-            char buf[2048];
+            char buf[PATHSIZE + sizeof(BPM.ripfile)];
             strcpy(buf, InputPath);
             char *sl = strrchr(buf, '/');
             char *bs = strrchr(buf, '\\');
@@ -466,7 +466,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     hid_t dataset_id, dataspace_id;
     herr_t status;
 
-    char str[BUFSIZ];
+    char str[2048];   // ripfile (最大 1023 文字) を含む行も入る大きさ
 
     // セルの幅（空間ステップ）を計算 (Xn/Yn/Zn は節点座標で要素数は Nx+1/Ny+1/Nz+1)
     double Dx = (Xn[Nx] - Xn[0]) / Nx;

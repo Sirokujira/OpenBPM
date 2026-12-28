@@ -13,6 +13,7 @@
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -131,6 +132,24 @@ def main():
         ok = (kind == want) and (want != "ok" or power == ref[1])
         bad += not ok
         print(f"[{' OK ' if ok else 'FAIL'}] {want:5s} {line.splitlines()[0][:50] if line else str(key):50s} {msg[:110]}")
+
+    # コマンドライン : 値の誤り・抜けと長すぎる名前は、計算せずにエラーで終わる (異常終了しない)
+    with open(os.path.join(work, "in.ofd"), "w", encoding="utf-8") as f:
+        f.write(BASE)
+    deep = os.path.join("p" * 100, *["d" * 100] * 11)      # 1200 文字の階層 (Windows では作れない)
+    cli = [(1, ["-n"]), (1, ["in.ofd", "-n"]), (1, ["-n", "abc", "in.ofd"]), (1, ["-n", "2x", "in.ofd"]),
+           (1, ["in.ofd", "-out"]), (1, ["x" * 9000]), (1, ["-out", "x" * 9000, "in.ofd"]),
+           (1, ["none.ofd"]), (0, ["-n", "0", "in.ofd"]), (0, ["-n", "2", "in.ofd"])]
+    if os.name != "nt":
+        os.makedirs(os.path.join(work, deep), exist_ok=True)
+        shutil.copy(os.path.join(work, "in.ofd"), os.path.join(work, deep))
+        cli.append((0, [os.path.join(deep, "in.ofd")]))
+    for want, opts in cli:
+        r = subprocess.run([os.path.abspath(args.bin), "-no-fdtd-out", *opts], cwd=work, capture_output=True)
+        out = r.stdout.decode("utf-8", "replace")
+        ok = (r.returncode == want) and (("***" in out) if want else ("normal end" in out))
+        bad += not ok
+        print(f"[{' OK ' if ok else 'FAIL'}] 終了コード {r.returncode} (期待 {want}) {' '.join(o[:30] for o in opts)}")
     return 1 if bad else 0
 
 

@@ -167,7 +167,7 @@ static FILE *ripOpen(const char *path)
 {
 	FILE *fp = fopen(path, "rb");
 	if ((fp == NULL) && (path[0] != '/') && (InputPath[0] != '\0')) {
-		char buf[2048];
+		char buf[PATHSIZE + sizeof(BPM.ripfile)];
 		strcpy(buf, InputPath);
 		char *sl = strrchr(buf, '/');
 		char *bs = strrchr(buf, '\\');
@@ -193,7 +193,7 @@ static void ripLoad(void)
 		// HDF5 : /rip/n (2D Ny x Nx または 3D Nz x Ny x Nx)
 		hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
 		if ((file < 0) && (path[0] != '/') && (InputPath[0] != '\0')) {
-			char buf[2048];
+			char buf[PATHSIZE + sizeof(BPM.ripfile)];
 			strcpy(buf, InputPath);
 			char *sl = strrchr(buf, '/');
 			char *bs = strrchr(buf, '\\');
@@ -453,7 +453,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	hid_t dataset_id, dataspace_id;
 	herr_t status;
 
-	char str[BUFSIZ];
+	char str[2048];   // ripfile (最大 1023 文字) を含む行も入る大きさ
 
 	if (!GPU) {
 		fprintf(stderr, "*** BPM solver (CUDA) requires GPU.\n");

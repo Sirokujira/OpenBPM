@@ -1620,3 +1620,19 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
 - 検証: `tests/check_threads.py` (ctest `threads_check`、修正前は不合格)。ctest 19/19 (`-j4`)。既存サンプル 33 本
   (1,895 データセット) はビット一致。CUDA の模擬実行 29 条件と `check_mpi_ranks.py` は全件合格。`obpm_cuda` は CUDA 12.0 で
   コンパイル確認 (GPU 実機は未検証)
+
+# 第 44 回: コマンドライン引数
+
+- [x] **値の抜け・誤りを黙って別の値で計算する、または異常終了する** ✅ 対応済み (`src/*Main*`、`sol/utils.c`)
+  - `obpm_mpi` / `obpm_cuda_mpi` の `-p` は、値が足りないと引数の配列の外を読んで落ちた
+  - `-n abc`、`-n 2x`、値の抜けた `-n` は 1 スレッドで、`-device` は 0 番の GPU で計算していた
+  - `obpm_cuda_mpi` の `-hosts` は 257 以上で配列の外へ書き込んだ
+  - 対応内容: 使い方を表示して終了コード 1 で終わる。`-n 0` や負の値は従来どおり 1 とする
+- [x] **長いファイル名で固定長の領域を越えて書き込む** ✅ 対応済み
+  - 場所: `src/*Main*`、`InputPath` (`include/obpm.h`)、`ripfile` を含むログの行 (`sol/solve_bpm.cpp`、`cuda/solve_bpm.cu`)
+  - 影響: Linux では 1,024 文字以上の入力パスで異常終了。Windows (`BUFSIZ` = 512) では 512 文字以上のファイル名と、
+    約 500 文字以上の `ripfile` も該当する
+  - 対応内容: 上限を 4,096 文字 (`PATHSIZE`) にそろえ、超えたらエラーで終わる
+- [x] **MPI 版の `-p` とプロセス数が合わないと、黙って別の分割で計算する** ✅ 対応済み : 従来どおり x 方向だけの分割で続けるが、警告を出す
+- 検証: `tests/check_input.py` にコマンドラインの 11 件を追加 (修正前は 7 件が不合格)、`tools/check_mpi_ranks.py` に `-p` の 2 件を追加。
+  ctest 19/19、`check_mpi_ranks.py` 全件合格。`obpm_cuda` / `obpm_cuda_mpi` は CUDA 12.0 でコンパイル確認 (実行は未検証)
