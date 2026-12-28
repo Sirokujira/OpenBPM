@@ -718,7 +718,18 @@ if (WITH_TESTS)
                  COMMAND ${Python3_EXECUTABLE}
                          "${CMAKE_SOURCE_DIR}/tests/check_memory.py"
                          $<TARGET_FILE:obpm>)
+
+        # スレッド並列 : スレッド数に依らない結果と、待ち合わせで CPU を占有し続けないこと
+        add_test(NAME threads_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_threads.py"
+                         $<TARGET_FILE:obpm>)
     endif()
+
+    # 同時に動く他のプログラム (ctest -j を含む) とコアを取り合っても極端に遅くならないように、
+    # libgomp の待ち合わせの空回りを抑える (obpm 本体は limit_omp_spin() で自分で設定する)
+    get_property(OBPM_TESTS DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${OBPM_TESTS} PROPERTIES ENVIRONMENT "GOMP_SPINCOUNT=2000")
 endif()
 
 #custom viewer

@@ -15,6 +15,8 @@ static void error_check(int, int);
 
 int main(int argc, char *argv[])
 {
+	limit_omp_spin(argv);   // OpenMP の待ち方の設定 (最初に呼ぶ)
+
 	const char prog[] = "(CPU+OpenMP)";
 	const char errfmt[] = "*** file %s open error.\n";
 	char str[BUFSIZ];

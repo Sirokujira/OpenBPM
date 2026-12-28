@@ -113,6 +113,7 @@ extern void        setup_node(int, int, int, double *, double *, double *, int *
 extern void        setup_planewave(void);
 extern void        setup_point(const double *, const double *, const double *, const char []);
 extern int         tokenize(char *, const char *, char *[], int);
+extern void        limit_omp_spin(char *argv[]);
 extern double      vfeed(double, double, double);
 extern void        writeout(FILE *);
 

@@ -70,6 +70,11 @@ cmake --build build -j
 > 同一スレッド数なら結果はビット単位で再現しますが、スレッド数が変わると
 > 電力集約の部分和の個数が変わるため最終桁が動きます
 > (`output power` の 7 桁はスレッド数に依らず不変)。
+>
+> 複数の計算を同時に実行する場合は、`-n` の合計をコア数以下にすると最も効率が良くなります。
+> Linux (GCC) 版は、合計がコア数を超えても極端に遅くならないように、スレッドの待ち合わせで CPU を使い続ける時間を
+> 短くして動きます (環境変数 `GOMP_SPINCOUNT` / `OMP_WAIT_POLICY` を指定した場合はその値を使います)。
+> MPI 版ではこの設定を行わないので、ランク数 × スレッド数がコア数を超えるときは `OMP_WAIT_POLICY=passive` を指定してください。
 
 > macOS では CMake が Homebrew の `libomp` を自動検出します
 > (`brew --prefix libomp`)。Homebrew を使っていない場合や別の場所に
@@ -187,6 +192,7 @@ ctest --test-dir build --output-on-failure
 | `input_check` | 入力の書き間違いがエラーか警告になること |
 | `post_check` | `obpm_post` の電力比・ページ・縦横比と、`obpm.out` が無い / 壊れている場合の扱い (`tests/check_post.py`) |
 | `memory_check` | 使用メモリが z の段数に比例して増えないこと (`tests/check_memory.py`) |
+| `threads_check` | スレッド数を変えても結果が変わらないこと、待ち合わせで CPU を占有し続けない設定で動くこと (`tests/check_threads.py`) |
 
 ## 実行
 
