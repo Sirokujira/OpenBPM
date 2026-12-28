@@ -3,6 +3,7 @@
 
 生成物 (入力 HDF5 と同じディレクトリに出力):
   - <prefix>_ixz.png    : 伝搬マップ |E(x, y=Ny/2, z)|^2 (/field/Ixz)
+  - <prefix>_iyz.png    : 伝搬マップ |E(x=Nx/2, y, z)|^2 (/field/Iyz)
   - <prefix>_final.png  : 最終電界 |E(x,y)|^2 と屈折率分布 (/field/Efinal_*, n_out_r)
   - <prefix>_trace.png  : z ごとのスカラー推移 (/trace : パワー・ピーク強度・重心・幅)
   - <prefix>_overlap.png: 各導波モードへのパワー占有率の z 推移 (/trace/overlap。
@@ -54,6 +55,7 @@ def main():
 
     with h5py.File(args.h5file, "r") as f:
         ixz = f["/field/Ixz"][:] if "/field/Ixz" in f else None
+        iyz = f["/field/Iyz"][:] if "/field/Iyz" in f else None
         er = f["/field/Efinal_r"][:]
         ei = f["/field/Efinal_i"][:]
         # 完全ベクトル (polarization = full) のときだけ存在する Ey 成分
@@ -74,6 +76,7 @@ def main():
         # 節点座標。対称境界の半領域など、原点が中央に無いメッシュでも正しい位置に描く
         xn = f["/metadata/Xn"][:] if "/metadata/Xn" in f else None
         yn = f["/metadata/Yn"][:] if "/metadata/Yn" in f else None
+        zn = f["/metadata/Zn"][:] if "/metadata/Zn" in f else None
         frame_interval = read_scalar(f, "/metadata/frame_interval", 0)
         trace = {}
         if "/trace" in f:
@@ -118,21 +121,27 @@ def main():
     unit = "um" if dx else "cell"
 
     # --- 伝搬マップ ---
-    if ixz is not None:
-        Nz = ixz.shape[0]
+    # ixz : 中央の行 (y 固定)、iyz : 中央の列 (x 固定)
+    for imap, node, n, d, ax_name, cut in ((ixz, xn, Nx, dx, "x", "row"),
+                                           (iyz, yn, Ny, dy, "y", "column")):
+        if imap is None:
+            continue
+        Nz = imap.shape[0]
+        # z は 0 から始まるとは限らない (zmesh の始点)
+        z0 = zn[0] if zn is not None else 0.0
         fig, ax = plt.subplots(figsize=(8, 5))
-        ext = ([0, Nz * dz * 1e6] + extent(xn, Nx, dx)
-               if (dx and dz) else None)
-        im = ax.imshow(scale(ixz).T, origin="lower", aspect="auto", extent=ext,
+        ext = ([z0 * 1e6, (z0 + Nz * dz) * 1e6] + extent(node, n, d)
+               if (d and dz) else None)
+        im = ax.imshow(scale(imap).T, origin="lower", aspect="auto", extent=ext,
                        cmap="inferno")
         ax.set_xlabel(f"z [{unit}]")
-        ax.set_ylabel(f"x [{unit}]")
-        ax.set_title("|E(x, z)|^2 (center row)" + (" [dB]" if args.db else ""))
+        ax.set_ylabel(f"{ax_name} [{unit}]")
+        ax.set_title(f"|E({ax_name}, z)|^2 (center {cut})" + (" [dB]" if args.db else ""))
         fig.colorbar(im, ax=ax)
         fig.tight_layout()
-        fig.savefig(f"{prefix}_ixz.png", dpi=150)
+        fig.savefig(f"{prefix}_i{ax_name}z.png", dpi=150)
         plt.close(fig)
-        print(f"wrote {prefix}_ixz.png")
+        print(f"wrote {prefix}_i{ax_name}z.png")
 
     # --- 最終電界と屈折率分布 ---
     ncols = 2 if n_out is not None else 1

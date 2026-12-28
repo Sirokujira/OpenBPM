@@ -704,6 +704,14 @@ if (WITH_TESTS)
                          "${CMAKE_SOURCE_DIR}/tests/check_input.py"
                          --bin $<TARGET_FILE:obpm>
                          --workdir "${CMAKE_BINARY_DIR}/input_test")
+
+        # 後処理 obpm_post : 電力比・ページ・壊れた obpm.out の扱い
+        add_test(NAME post_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_post.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --post $<TARGET_FILE:obpm_post>
+                         --workdir "${CMAKE_BINARY_DIR}/post_test")
     endif()
 endif()
 

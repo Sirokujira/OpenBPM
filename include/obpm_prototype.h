@@ -78,7 +78,8 @@ extern void        plot3dNear2d0(int, int, double **, const double [], const dou
 extern void        post(void);
 extern int         post_data(FILE *);
 extern int         plot2dBpm(void);
-extern void        readout(FILE *);
+extern int         bpm_results(void);
+extern int         readout(FILE *);
 extern void        rectangleContour(double [4][3], double, double, int);
 extern void        rgbColor(double, unsigned char *, unsigned char *, unsigned char *, int);
 extern void        setup(void);

@@ -9,7 +9,7 @@ input data
 #include "obpm.h"
 #include "obpm_prototype.h"
 
-#define MAXTOKEN 1000
+#define MAXTOKEN (LINESIZE / 2 + 1)   // 1 行に入り得る語数の上限 (途中で切り捨てない)
 
 
 // 警告を画面に出し、ログ用にも残す (ログはまだ開いていない。main が InputWarn を書き出す)

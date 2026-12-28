@@ -27,7 +27,7 @@ int tokenize(char *str, const char *tokensep, char *token[], int maxtoken)
 		thistoken = strtok(NULL, tokensep);
 	}
 
-	token[count] = NULL;
+	if (count < maxtoken) token[count] = NULL;
 
 	return count;
 }

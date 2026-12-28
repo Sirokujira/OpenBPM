@@ -20,6 +20,7 @@ characters                string
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include "ev.h"
 
 typedef struct {
 	int           idx;  // 2:line, 3:triangle(fill), 4:quadrangle(fill), 21:ellipse(line), 22:ellipse(fill), -3:characters
@@ -173,7 +174,9 @@ static void ev2d_end_html(FILE *fp, const char fn[])
 				fprintf(fp, ",%g,%g", ptr->xvt[0], ptr->yvt[0]);
 				fprintf(fp, ",%d,%d,%d", ptr->rgb[0], ptr->rgb[1], ptr->rgb[2]);
 				//fprintf(fp, ",\"%s\",\"%dpx %s\"]", ptr->str, ptr->hgt, ptr->fontname);
-				fprintf(fp, ",\"%s\",\"%gpx monospace\"]", ptr->str, ptr->hgt);
+				fprintf(fp, ",\"");
+				ev_putJsString(fp, ptr->str);
+				fprintf(fp, "\",\"%gpx monospace\"]", ptr->hgt);
 			}
 			else if ((ptr->idx == 21) || (ptr->idx == 22)) {
 				// ellipse

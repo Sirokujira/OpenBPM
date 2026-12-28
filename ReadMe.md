@@ -18,22 +18,23 @@ FDBPM (Douglas-Gunn ADI 法) を移植しています。
 
 > ℹ **既知事項**:
 > - `obpm_post` は OpenFDTD 由来の FDTD 量の描画 (obpm.out ベース) に加え、
->   BPM が `time_series_data.h5` に書く伝搬マップ (`/field/Ixz`)・
+>   BPM が `time_series_data.h5` に書く伝搬マップ (`/field/Ixz`, `/field/Iyz`)・
 >   最終電界 (`Efinal_*`)・伝搬スナップショット (`frames`、等間隔に最大 6 枚)・
 >   **z 伝搬に沿ったスカラー推移 (`/trace`) の折れ線グラフ**の可視化にも
 >   対応しています (`post/postbpm.c`)。`/trace` はパワー・ピーク強度・
 >   ビーム幅・重心・モード結合率を 1 量ずつページに分けて描きます
->   (単位の異なる量を同じ縦軸に混ぜないため)。
+>   (単位の異なる量を同じ縦軸に混ぜないため)。等高線は縦横それぞれ 250 セルまでに
+>   平均して描きます (`bpm_ixz.csv` は全点)。
 >   モード形状 (`/modes`) の表示や GIF アニメーションは
 >   `tools/plot_ixz.py` を使うか、HDF5 を Python (h5py) で直接読んでください。
 >   GUI (OpenFDTD-X) の H5 ビューアからも参照できます。
 > - obpm.out (FDTD 形式、BPM ではほぼゼロの大容量バイナリ) が不要な場合は
 >   ソルバーに `-no-fdtd-out` を付けるとスキップできます
->   (その場合 `obpm_post` の FDTD 量描画は不可、BPM の H5 出力は影響なし)。
+>   (その場合 `obpm_post` は `time_series_data.h5` から BPM の結果だけを描画します)。
 > - BPM ソルバーで無効な入力キーワード (`planewave`/`point`/`load`/`rfeed`/
 >   `abc = 1`/`pbc`) は実行時に warning を表示して無視します。
 >   波長掃引は `wlsweep = 1` で有効 (省略時は `frequency2` の先頭周波数のみ使用)。
->   分散性材料 (type 2) は einf 近似です。
+>   分散性材料 (type 2) は各波長の複素屈折率で計算します。
 
 ## ビルド
 
@@ -172,10 +173,16 @@ ctest --test-dir build --output-on-failure
 | `test_allset` | `findModes` / `modeSuperposition` / `offsetField` / `tiltField` (P_Struct API) |
 | `test_fdbpm` | スカラー近軸カーネル (既定経路, `bpm/FDBPMpropagator.c`) の自由空間回折 `w(z)`、エネルギー保存、一様吸収 `exp(-2*k0*n''*z)`、ビーム中心保持 |
 | `test_pml` | PML 吸収境界の後方互換 (伸長なしでビット一致)・境界反射 (壁なし参照との比較)・反射率の理論式 `R0^(2 sin(theta))` |
-| `test_fullvec` | 完全ベクトル BPM エンジン (`wabpm_fv_*`、ソルバーのキーワードは未配線)。一様媒質でスカラーにビット一致、高コントラストファイバ (1.45/空気) の HE11 実効屈折率をベクトル厳密解と比較 (誤差 2.7e-3、スカラー LP01 との差 0.049 = 偏波補正を 97% 再現)、交差偏波 Ey の電力比を厳密場と比較 (+0.9%)、x/y 縮退、モード伝搬の整合。格子収束は `tools/check_fullvector_he11.py` |
+| `test_fullvec` | 完全ベクトル BPM エンジン (`wabpm_fv_*`、ソルバーでは `polarization = full`)。一様媒質でスカラーにビット一致、高コントラストファイバ (1.45/空気) の HE11 実効屈折率をベクトル厳密解と比較 (誤差 2.7e-3、スカラー LP01 との差 0.049 = 偏波補正を 97% 再現)、交差偏波 Ey の電力比を厳密場と比較 (+0.9%)、x/y 縮退、モード伝搬の整合。格子収束は `tools/check_fullvector_he11.py` |
 | `mode_beat_solver` / `_check` | 多モード重ね合わせ励振の結合テスト。`data/fiber_mode_superposition.ofd` を実行し、伝搬マップの重心軌跡から求めたモードビート長を理論値 `lambda/\|neff0-neff1\|` と比較 (実測 5710um / 理論 5762um, 誤差 0.9%)。電力保存も検査 (`tests/check_modes_beat.py`) |
 | `wlsweep_check` | 波長掃引の結合テスト。`data/spectrum_sweep.ofd` の掃引結果が、最終波長を単独指定した実行と**完全一致**することを確認 (波長ごとの再設定に取りこぼしが無いことの検証)。`spectrum.csv` の点数・`lambda*f = c` も検査 (`tests/check_wlsweep.py`) |
 | `onn_activation_solver` / `_check` | ONN 光活性化関数の結合テスト。`data/sample/onn_activation.ofd` を実行し、`activation_curve.csv` を解析解 `T = 1/(1 + beta*(P_in/A_eff)*L)` と比較 (相対 7% 以内)。単調非増加・飽和・`P_out <= P_in` も検査 (`tests/check_activation.py`、CI の 3 OS でも同一スクリプトを使用) |
+| `nonuniform_mesh_check` | 不均一メッシュの等間隔への置き直し (neff と透過率を解析解と比較) |
+| `excite_angle_check` | 完全ベクトルのモード励振で、縮退した 2 偏波を偏波角どおりに合成すること |
+| `dispersive_check` | 分散性材料の透過率と neff を解析解と比較 |
+| `symmetry_check` | 対称境界の半領域の計算が全領域と一致すること、TPA の領域がテーパに追従すること |
+| `input_check` | 入力の書き間違いがエラーか警告になること |
+| `post_check` | `obpm_post` の電力比・ページ・縦横比と、`obpm.out` が無い / 壊れている場合の扱い (`tests/check_post.py`) |
 
 ## 実行
 
@@ -297,6 +304,11 @@ z ステップごとの断面統計量を 1 次元配列 (長さ = 伝搬ステ�
 モード順序は `/modes/neff` と同じ (実効屈折率の降順)。直線導波路では各 η_m は
 z によらずほぼ一定になり、テーパ/ツイスト/曲げではモード間の変換が推移として現れます。
 Σ_m η_m < 1 のぶんが放射モード (非導波成分) です。
+
+`/trace/power` は \|E\|^2 の面積分です。スカラーと低コントラストの構造では電力に比例しますが、
+`polarization = x | y | full` で屈折率差が大きい構造では、放射や複数のモードが混ざると損失が
+無くても増減します (例: x 偏波のスラブで保存するのは ∫∫n^2\|E\|^2 dA。
+`data/slab_polarization.ofd` では \|E\|^2 が最大 1.46 倍に振れても、n^2\|E\|^2 は 0.2% 以内で一定)。
 
 座標軸は `/metadata/Xc`, `Yc`, `Zc` (セル中心) と `Xn`, `Yn`, `Zn` (節点) を使用できます。
 `frames` を記録した場合は各フレームの z 位置が `/field/frames_z` (nframes) に

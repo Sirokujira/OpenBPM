@@ -22,6 +22,7 @@ R, G, B : unsigned char
 #include <math.h>
 #include <ctype.h>
 #include <time.h>
+#include "ev.h"
 
 typedef struct {
 	int idx;  // 2:line, 3:triangle(fill), 4:quadrangle(fill), -4:title
@@ -46,6 +47,22 @@ double ev3d_html_theta = 60;
 double ev3d_html_phi = 30;
 char ev3d_html_fontname[BUFSIZ] = "monospace";
 const int ev3d_increment = 10000;
+
+
+
+// 文字列を JavaScript の "..." の中に書く。題名に引用符や逆斜線、"</script>" があると
+// HTML 全体が表示できなくなるので、それらをエスケープする
+void ev_putJsString(FILE *fp, const char str[])
+{
+	for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
+		if ((*p == '"') || (*p == '\\') || (*p == '<') || (*p < 0x20)) {
+			fprintf(fp, "\\x%02x", *p);
+		}
+		else {
+			fputc(*p, fp);
+		}
+	}
+}
 
 
 // alloc increment
@@ -268,7 +285,9 @@ static void ev3d_end_html(FILE *fp, const char fn[])
 			ev3d_t *ptr = &ev3d_data[page][n];
 			if (ptr->idx == -4) {
 				//fprintf(fp, "[\"%s\",%g,%d,%d,%d,\"%s\"],\n", ptr->str, ptr->hgt, ptr->rgb[0], ptr->rgb[1], ptr->rgb[2], fontname[ptr->fontname]);
-				fprintf(fp, "[\"%s\"],\n", ptr->str);
+				fprintf(fp, "[\"");
+				ev_putJsString(fp, ptr->str);
+				fprintf(fp, "\"],\n");
 			}
 		}
 		fprintf(fp, (page < ev3d_page) ? "],\n" : "]\n");
