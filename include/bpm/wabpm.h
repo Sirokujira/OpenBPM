@@ -45,32 +45,16 @@ struct wabpm_params {
 // 戻り値 : wideangle = 2 では反復回数 (収束しなかった場合は負)。それ以外は常に 1
 int wabpm_step(const wabpm_params *W, std::complex<double> *E, const std::complex<double> *n2);
 
-// 虚軸伝搬 1 ステップ (モード解析用)
-// (1 - a P) E' = (1 + a P) E, a = dz/(4 k0 n0) を解く。P の固有値が
-// 大きい (実効屈折率が高い) モードほど利得が大きく、反復でモードが析出する。
-void wabpm_imagdist_step(const wabpm_params *W, std::complex<double> *E, const std::complex<double> *n2);
-
-// 虚軸伝搬 1 ステップ (後退オイラー版) : (1 - a P) E' = E。
-// 増幅率 1/(1 - a mu) は高周波格子モードを必ず減衰させるため、
-// 大きな a でのモード選択に使う (wabpm_find_modes の段階 1)。
+// 虚軸伝搬 1 ステップ (後退オイラー) : (1 - a P) E' = E, a = dz/(4 k0 n0)。
+// P の固有値が大きい (実効屈折率が高い) モードほど利得が大きい。モードソルバ (bpm/vmodes.cpp) の前処理に使う
 void wabpm_imagdist_step_be(const wabpm_params *W, std::complex<double> *E, const std::complex<double> *n2);
 
 // ヘルムホルツ演算子 P = Lx + Ly + k0^2(n^2 - n0^2) の適用 (Rayleigh 商用)
 void wabpm_apply_P(const wabpm_params *W, const std::complex<double> *E,
                    const std::complex<double> *n2, std::complex<double> *out);
 
-// モード解析 (虚軸伝搬 + Gram-Schmidt 直交化のべき乗法, bpm/modes.cpp)
-//   nModes 個の導波モードを実効屈折率の降順で求める。
-//   modes : nModes * (Nx*Ny) [出力, L2 正規化済み]
-//   neff  : nModes           [出力, Rayleigh 商から算出]
-//   W->dz は虚軸ステップ幅 (収束パラメータ)。戻り値は収束したモード数。
-int wabpm_find_modes(const wabpm_params *W, const std::complex<double> *n2,
-                     int nModes, int maxIter, double tol,
-                     std::complex<double> *modes, double *neff);
-
-// 導波判定のしきい値 (= 境界リングの Re(n^2) の最大値)。
-// wabpm_find_modes が内部で使用するものと同じ値。呼び出し側で
-// 「導波構造があるか」の事前判定や虚軸ステップ幅の選定に使える。
+// 導波判定のしきい値 (= クラッドの Re(n^2)。向かい合う 2 辺では大きい方、x 方向と y 方向では小さい方)。
+// モードソルバが内部で使う値と同じ。呼び出し側で「導波構造があるか」を事前に判定できる (bpm/vmodes.cpp)
 double wabpm_guided_threshold(const wabpm_params *W, const std::complex<double> *n2);
 
 // ---------------------------------------------------------------
@@ -86,29 +70,53 @@ double wabpm_guided_threshold(const wabpm_params *W, const std::complex<double> 
 static inline int wabpm_flip_sym(int sym) { return sym ? (3 - sym) : 0; }
 int wabpm_fv_step(const wabpm_params *W, std::complex<double> *Ex, std::complex<double> *Ey,
                   const std::complex<double> *n2);
-// 虚軸伝搬 (backward_euler = 1 なら (1 - aP)E' = E, 0 なら Cayley 型)
-int wabpm_fv_imagdist_step(const wabpm_params *W, std::complex<double> *Ex, std::complex<double> *Ey,
-                           const std::complex<double> *n2, int backward_euler);
 // 完全ベクトル演算子の適用 (Rayleigh 商用)
 void wabpm_fv_apply_P(const wabpm_params *W, const std::complex<double> *Ex,
                       const std::complex<double> *Ey, const std::complex<double> *n2,
                       std::complex<double> *outx, std::complex<double> *outy);
-// 完全ベクトルの基本モード (bpm/modes.cpp)。pol_in = 1 : x 偏波, 2 : y 偏波。
-// 戻り値 1 = 収束 (neff に実効屈折率), 0 = 導波モードなし
-int wabpm_fv_find_mode(const wabpm_params *W, const std::complex<double> *n2, int pol_in,
-                       int maxIter, double tol, std::complex<double> *Ex,
-                       std::complex<double> *Ey, double *neff);
+// 縮退とみなす neff^2 の差。モードの向きを揃える側と、2 偏波を合成する側で同じ値を使う
+#define WABPM_DEGENERATE 1e-7
+static inline int wabpm_is_degenerate(double neff1, double neff2)
+{
+	const double d = (neff1 * neff1) - (neff2 * neff2);
+	return (d < WABPM_DEGENERATE) && (d > -WABPM_DEGENERATE);
+}
+// モード解析の補足情報
+typedef struct {
+	int unconverged;     // 導波条件を満たすが収束しなかったモードの数 (0 なら、足りない分はカットオフ)
+	int complex_pairs;   // 導波域に現れた複素共役の固有値の組の数 (導波モードではないので返さない)
+} wabpm_mode_info;
+// 偏波角で選んだ完全ベクトルの基本モード
+typedef struct {
+	int n;               // 使ったモードの組の数 (0 = 見つからない。neff の差が 1e-6 未満のモードは 1 組と数える)
+	double neff[2];      // 実効屈折率 (電力の割合が大きい 2 組を neff の降順に)
+	double frac[2];      // 電力の割合
+	double eyfrac;       // 界の Ey の電力比
+	int missing;         // 基本モードが見つからない偏波 (1 = x, 2 = y の和)
+	int unconverged;     // 収束しなかったモードの数 (0 なら、見つからない偏波はカットオフか高次モードとの混成)
+} wabpm_fv_mode;
+// 完全ベクトルの基本モード (bpm/vmodes.cpp)。angle : 偏波角 [rad] (0 = x 偏波)。
+//   x 偏波と y 偏波の基本モードを cos, sin で合成する。片方しか見つからなければ、見つかった方だけを使う
+//   求めたモードが既にあれば K0 (頼んだ本数), nf0 (求まった本数), md0, ne0 に渡す (K0 = 0 なら新たに求める)
+//   戻り値 : info->n
+int wabpm_fv_find_mode(const wabpm_params *W, const std::complex<double> *n2, double angle,
+                       int maxIter, double tol, std::complex<double> *Ex, std::complex<double> *Ey,
+                       wabpm_fv_mode *info = NULL, int K0 = 0, int nf0 = 0,
+                       const std::complex<double> *md0 = NULL, const double *ne0 = NULL);
+int wabpm_fv_describe(const wabpm_fv_mode *m, double k0, char *str);
 // 完全ベクトルの導波モードを neff の降順に nModes 個まで求める (bpm/vmodes.cpp)。
 //   modes : nModes * 2 * (Nx*Ny) [出力, 各モード Ex, Ey の順。|Ex|^2 + |Ey|^2 の和で正規化]
 //   tol   : 残差 |P x - mu x| / k0^2 のしきい値 (neff^2 の単位)
+//   縮退した組は、最後のモードが組の途中でも向きを揃えてから返す
 //   戻り値は収束したモード数。モードは一般に互いに直交しない (P が自己共役でないため)
 int wabpm_fv_find_modes(const wabpm_params *W, const std::complex<double> *n2, int nModes,
-                        int maxIter, double tol, std::complex<double> *modes, double *neff);
-// 同じ方法で半ベクトル (W->pol = 1, 2) のモードを求める。modes : nModes * (Nx*Ny)。
-// Stern 差分の演算子は自己共役でなくモードが厳密には直交しないため、直交化で
-// 減次する wabpm_find_modes では 2 番目以降がわずかにずれる
+                        int maxIter, double tol, std::complex<double> *modes, double *neff,
+                        wabpm_mode_info *info = NULL);
+// 同じ方法でスカラー / 半ベクトル (W->pol = 0, 1, 2) のモードを求める。modes : nModes * (Nx*Ny)。
+// Stern 差分の演算子は自己共役でなく、モードは厳密には直交しない
 int wabpm_sv_find_modes(const wabpm_params *W, const std::complex<double> *n2, int nModes,
-                        int maxIter, double tol, std::complex<double> *modes, double *neff);
+                        int maxIter, double tol, std::complex<double> *modes, double *neff,
+                        wabpm_mode_info *info = NULL);
 
 #endif
 

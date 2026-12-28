@@ -69,6 +69,15 @@ CASES = [
     ("fullvec_sym_angle90", SY, ("polarization", "launch"),
      ("polarization = full 90", "beam = 0.6e-6", "wideangle = 2", "tpa = 3 100"), 1e-5),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
+    # 縮退の無い矩形コア : y 偏波の基本モード、斜めの合成、neff が 2 番目のモードの excite。最後は y 偏波がカットオフ (警告)
+    ("fullvec_rect_y", FV, ("polarization", "geometry = 3"),
+     ("geometry = 3 1 -0.6e-6 0.6e-6 -0.3e-6 0.3e-6 0 20e-6", "polarization = full 90", "modes = 3"), 1e-6),
+    ("fullvec_rect_45", FV, ("polarization", "geometry = 3"),
+     ("geometry = 3 1 -0.6e-6 0.6e-6 -0.3e-6 0.3e-6 0 20e-6", "polarization = full 45"), 1e-6),
+    ("fullvec_tall_excite", FV, ("launch", "geometry = 3"),
+     ("geometry = 3 1 -0.3e-6 0.3e-6 -0.6e-6 0.6e-6 0 20e-6", "modes = 1 excite"), 1e-6),
+    ("fullvec_cutoff_45", FV, ("polarization", "geometry = 3"),
+     ("geometry = 3 1 -0.6e-6 0.6e-6 -0.1e-6 0.1e-6 0 20e-6", "polarization = full 45"), 1e-6),
     ("semivec_modes", VM, ("polarization",), ("polarization = x",), 1e-6),
     ("semivec_wa2_evdamp", FV, ("polarization",),
      ("polarization = x", "wideangle = 2", "evdamp = 0.05"), 1e-5),
@@ -81,6 +90,9 @@ CASES = [
      ("xmesh = 0 30 15e-6", "beam = 4e-6 5e-6 0", "symmetry = x anti", "pml = 3e-6"), 1e-4),
     ("paraxial_frames", FB, (), ("frames = 5 complex",), 1e-4),
     ("paraxial_tpa_sweep", FB, (), ("tpa = 3 1e4", "powersweep = 1 1000 3 log"), 1e-4),
+    # 高次モードの励振 (縮退した LP11 の向き)
+    ("paraxial_lp11", FB, ("geometry = 3",),
+     ("geometry = 3 13 -10e-6 10e-6 -10e-6 10e-6 0 100e-6", "launch = mode 0 1", "modes = 3"), 1e-4),
     ("paraxial_modes_bend", FB, (), ("modes = 2 excite", "bend = 5e-3"), 1e-4),
     ("paraxial_taper_twist", FB, (), ("twist = 1e4", "taper = 0.9"), 1e-4),
     ("paraxial_sym_taper_tpa", FB, (),
@@ -159,7 +171,7 @@ def build(work, mpi=False):
         csrc += cmake_list("MPI_SOURCES2", r"mpi/\S+\.c")
     else:
         jobs += [("g++ -std=c++17", os.path.join(ROOT, f))
-                 for f in ("bpm/wabpm.cpp", "bpm/modes.cpp", "bpm/vmodes.cpp")]
+                 for f in ("bpm/wabpm.cpp", "bpm/vmodes.cpp")]
     jobs += [("gcc -std=gnu99", os.path.join(ROOT, f)) for f in csrc]
     jobs.append(("g++ -std=c++17", os.path.join(HERE, "emu.cpp")))
     h5 = pkg(["hdf5-serial", "hdf5"], ["-I/usr/include/hdf5/serial",
@@ -247,6 +259,10 @@ def compare(pa, pb):
             t = [np.loadtxt(x, delimiter=",", skiprows=1, ndmin=2) if os.path.exists(x) else np.zeros((0, 0))
                  for x in f]
             vals.append((csv, *t))
+    # 警告 (偏波・カットオフ・端に届くモードなど) も同じ条件で出ること
+    warn = [set(re.findall(r"^\*\*\* warning.*", open(os.path.join(d, "obpm.log"), encoding="utf-8").read(), re.M)) for d in dirs]
+    if warn[0] != warn[1]:
+        return float("inf"), "警告が違う: " + " / ".join(sorted(warn[0] ^ warn[1])), n
     for key, x, y in vals:
         if x.shape != y.shape:
             return float("inf"), f"{key} (形が違う)", n

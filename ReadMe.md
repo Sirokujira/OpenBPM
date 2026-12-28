@@ -134,7 +134,7 @@ python3 tools/plot_ixz.py time_series_data.h5 [--db] [--prefix out] [--fps 15]
 - `*_final_xy.png` : 最終電界の Ex / Ey 成分 (`polarization = full` の場合のみ)
 - `*_trace.png` : z ごとのスカラー推移 (`/trace` : 断面パワー・ピーク強度・重心・ビーム幅)。断面パワーは
   入射電力 (`/metadata/power_in`) に対する比
-- `*_overlap.png` : 各導波モードへのパワー占有率の z 推移 (`/trace/overlap`。
+- `*_overlap.png` : 各導波モードとの重なり η_m の z 推移 (`/trace/overlap`。
   入力に `modes = <nModes>` を指定した場合のみ)
 - `*_modes.png` : 導波モード形状と neff (入力に `modes = <nModes>` を指定して
   `/modes` を出力した場合のみ)
@@ -145,10 +145,20 @@ python3 tools/plot_ixz.py time_series_data.h5 [--db] [--prefix out] [--fps 15]
 
 ## モード解析
 
-虚軸伝搬法 (imaginary-distance BPM) + Gram-Schmidt 直交化によるモードソルバを
-`bpm/modes.cpp` (`wabpm_find_modes`) に実装しています。実効屈折率の降順に導波モード
-(n_clad < neff を満たすもののみ) を求め、neff は Rayleigh 商から算出します。
+`bpm/vmodes.cpp` のモードソルバ (部分空間法の一種のブロック Davidson 法) で、実効屈折率の降順に導波モードを
+求めます。スカラー・半ベクトル・完全ベクトルで共通で、`modes` と `launch = mode` のどちらも同じソルバを使います。
 
+- **導波モードの条件**は `n_clad < neff` です。`n_clad` は領域の端の屈折率で、向かい合う 2 辺では大きい方
+  (基板と空気なら基板)、x 方向と y 方向では小さい方を取ります。次の構造ではこの条件だけでは判定できません。
+  - スラブ層が左右の端まで続くリブ導波路: スラブ層へ漏れるモードも含まれます
+  - 高屈折率の基板 (SOI の Si 基板など) まで領域に入れた構造: 基板へ漏れるとみなすので 0 本になります。
+    基板を領域に入れず、間のクラッドまでにしてください
+- 収束しなかった導波モードがあるときは警告を出します。警告が無ければ、足りない分はカットオフです。
+  金属の表面波も求まりますが、格子が数十 nm 以下で比誘電率の絶対値が小さい金属 (-10 〜 -3 程度) では、収束しないことがあります。
+- 粗い格子の高屈折率差の構造 (完全ベクトル) では、導波域に複素数の固有値が現れることがあります。導波モードでは
+  ないので返さず、除いた数をログに出します。
+- 縮退したモードは向きを揃えて返します。完全ベクトルは x 偏波・y 偏波の順、スカラーの LP11 などは
+  x 軸の上に強い順 (x 方向に 2 つの山が並ぶものが先) です。
 - 入力キーワード **`modes = <nModes> [excite]`** で `obpm` / `obpm_cuda` から実行できます
   (CUDA 版もホスト側で同一の解析を実行)。結果は obpm.log (`mode <i> : neff = ...`) と
   HDF5 (`/modes/mode<i>` : Ny×Nx 実数場、`/modes/neff`) に出力されます。
@@ -162,6 +172,16 @@ python3 tools/plot_ixz.py time_series_data.h5 [--db] [--prefix out] [--fps 15]
   「基本モードにどれだけパワーが残っているか」を z の関数として GUI 表示できます
   (`tools/plot_ixz.py` の `*_overlap.png`)。`fiber_modes.ofd` では
   `excite` 指定時 η_1 ≈ 0.9997、ガウシアン励振では η_1 ≈ 0.9944 となります。
+- η_m = |<φ_m, E>|² / (|φ_m|² |E|²) は、モードが互いに直交するスカラーでは**パワーの占有率**です
+  (Σ η_m < 1 の残りが放射)。`polarization = x / y / full` のモードは厳密には直交しないため、近似になります。
+  1.6 × 0.4 µm のコアで単独のモードを励振したとき、別のモードに現れる η の最大値は次のとおりです (実測)。
+
+  | コア / クラッド | `x` / `y` | `full` |
+  |---|---|---|
+  | SiN / SiO2 | 0.0001 未満 | 0.0001 未満 |
+  | Si / SiO2 | 0.02 | 0.22 (Σ η_m = 1.3) |
+  | Si / 空気 | 0.02 | 0.26 (Σ η_m = 1.4)。格子によっては 1 に近い組も現れます |
+
 - `include/bpm/allset.hpp` の `findModes()` (BPM-MATLAB 互換 API) も同じソルバを
   使用します。
 
@@ -194,6 +214,7 @@ ctest --test-dir build --output-on-failure
 | `input_check` | 入力の書き間違いがエラーか警告になること |
 | `post_check` | `obpm_post` の電力比・ページ・縦横比と、`obpm.out` が無い / 壊れている場合の扱い (`tests/check_post.py`) |
 | `memory_check` | 使用メモリが z の段数に比例して増えないこと (`tests/check_memory.py`) |
+| `mode_select_check` | モードの選択 (`tests/check_mode_select.py`)。近接した組のある多モード導波路と金属に接する導波路で、本数・順番・neff が差分演算子の固有値と一致すること。3 × 3 のコアの列・リング形のコア・金属の表面波でも見落としが無いこと。Si 細線・円形コア・離れた 2 コア・対称境界で偏波角どおりに励振されること、基板付きの細線のカットオフ、LP11 の向き |
 | `absorption_check` | 近軸の吸収と電力 (`tests/check_absorption.py`)。弱い吸収 (1 ステップ 5e-9) と強い吸収 (1 ステップで exp(-130)) の減衰が理論どおりで、mm 級の領域や金属を含む領域でも値が有限なこと。Si 細線相当のスラブのモード損失が差分演算子の固有値と 0.5% 以内で一致すること。`pml` を使う長い伝搬で電力に丸めが溜まらないこと |
 | `threads_check` | スレッド数を変えても結果が変わらないこと、`-n` で指定した数のスレッドで動くこと、待ち合わせで CPU を占有し続けない設定で動くこと (`tests/check_threads.py`) |
 
@@ -231,10 +252,10 @@ BPM を適用したサンプル (波長 1.55um):
 | `data/sample/tilt_diagonal.ofd` | 分離しない広角 BPM (`wideangle = 2`)。方位 45 度へ 20 度傾けたビームの重心の傾きが厳密値 tan(20)/√2 = 0.25737 に合う (−0.7%。`wideangle = 1` は −3.6%、近軸は −6.6%) |
 | `data/sample/nanowire_evdamp.ofd` | エバネッセント成分の減衰 (`evdamp`)。空気中のシリカ細線をガウシアンで励振。発散せず HE11 に落ち着き、出口の Ey 電力比 1.067e-2 / 厳密場 1.055e-2 (`evdamp` なしでは電力が約 240 倍に発散) |
 | `data/sample/semivector_modes.ofd` | 半ベクトルのモード解析 (`polarization = x` + `modes`)。細長いコアの neff を外挿すると平板 TM0 の厳密解 1.348329 に +2.3e-4 で一致し、`excite` の overlap は 1.000000 |
-| `data/sample/fullvec_symmetry.ofd` | 完全ベクトル + 対称境界 (シリカ細線の HE11 を 1/4 領域で計算)。neff 1.179163・Ey 電力比 1.064e-2 とも全領域の `fullvec_nanowire.ofd` と一致 |
+| `data/sample/fullvec_symmetry.ofd` | 完全ベクトル + 対称境界 (シリカ細線の HE11 を 1/4 領域で計算)。neff 1.179144・Ey 電力比 1.064e-2 とも全領域の `fullvec_nanowire.ofd` と一致 |
 | `data/sample/vector_mode_beat.ofd` | 完全ベクトルの高次モード励振 (`launch = mode 0 2` = HE11 + TE01)。ビーム中心 y のビート周期 9.638um が neff からの理論値 9.637um と +0.01% で一致 (`tools/check_vector_mode_beat.py`) |
 | `data/sample/vector_modes.ofd` | 完全ベクトルのモード解析。空気中のシリカ細線 (a=0.8um) の HE11 ×2 / TE01 / TM01 / HE21 ×2 を厳密解と +1.7e-3〜+4.1e-3 (階段近似の誤差、格子に対し収束) で再現 |
-| `data/sample/fullvec_nanowire.ofd` | 完全ベクトル BPM (`polarization = full`)。空気中のシリカ細線 (n=1.45, a=0.5um) を HE11 型モードで励振。neff 1.179163 / ベクトル厳密解 1.176447 (スカラー LP01 は 1.225891)、交差偏波 Ey の電力比 1.064e-2 / 厳密場 1.055e-2 |
+| `data/sample/fullvec_nanowire.ofd` | 完全ベクトル BPM (`polarization = full`)。空気中のシリカ細線 (n=1.45, a=0.5um) を HE11 型モードで励振。neff 1.179144 / ベクトル厳密解 1.176447 (スカラー LP01 は 1.225891)、交差偏波 Ey の電力比 1.064e-2 / 厳密場 1.055e-2 |
 | `data/slab_polarization.ofd` | 半ベクトル BPM。高コントラストスラブ (n=2.0/1.0) の界面電界ジャンプ TE 0.875/解析0.876, TM 3.14/解析3.23 |
 | `data/waveguide.ofd` | ステップインデックス導波路 (コア 4um 角 n=1.450 / クラッド n=1.444)。コアへのビーム閉じ込め |
 | `data/freespace.ofd` | 均一媒質中のガウシアンビーム回折。解析解 w(z)=w0*sqrt(1+(z/zR)^2) と比較可能 |
@@ -312,12 +333,13 @@ z ステップごとの断面統計量を 1 次元配列 (長さ = 伝搬ステ�
 | `/trace/peak` | \|E\|^2 の最大値 |
 | `/trace/centroid_x`, `/trace/centroid_y` | 強度重心 [m] |
 | `/trace/width_x`, `/trace/width_y` | 強度の 2 次モーメント幅 2σ [m] |
-| `/trace/overlap` | 各導波モードへのパワー占有率 η_m(z) (nModes x Nz)。`modes = <n>` 指定時のみ |
+| `/trace/overlap` | 各導波モードとの重なり積分 η_m(z) (nModes x Nz)。`modes = <n>` 指定時のみ。スカラーではパワーの占有率に等しい |
 
 `/trace/overlap` は η_m = \|<φ_m, E>\|^2 / (\|\|φ_m\|\|^2 \|\|E\|\|^2) で、
 モード順序は `/modes/neff` と同じ (実効屈折率の降順)。直線導波路では各 η_m は
 z によらずほぼ一定になり、テーパ/ツイスト/曲げではモード間の変換が推移として現れます。
-Σ_m η_m < 1 のぶんが放射モード (非導波成分) です。
+スカラーでは 1 − Σ_m η_m が放射モード (非導波成分) のぶんです。`polarization = x | y | full` では
+モードが厳密には直交しないため目安になります (数値は「モード解析」の節を参照)。
 
 `/trace/power` は \|E\|^2 の面積分です。スカラーと低コントラストの構造では電力に比例しますが、
 `polarization = x | y | full` で屈折率差が大きい構造では、放射や複数のモードが混ざると損失が
@@ -347,8 +369,8 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 | `symmetry` | `symmetry = <x\|y\|xy> [sym\|anti]` | 対称境界。指定軸のメッシュ始端を鏡像面とし計算領域を 1/2〜1/4 に削減 (既定 sym)。**メッシュ・出力とも半領域**になる。`polarization = full` では sym / anti は入射偏波の成分 (0 度なら Ex、90 度なら Ey) の対称性で、もう一方の成分は逆になる。省略時は対称境界なし |
 | `ripfile` | `ripfile = <path>` | 屈折率分布の直接入力 (geometry の代わりに使用)。`.csv` は 2D (Ny 行 x Nx 列の実数 n、z 不変。行数・列数が違えばエラー)、`.h5`/`.hdf5` はデータセット `/rip/n` (2D: Ny x Nx / 3D: Nz x Ny x Nx)。寸法はメッシュと厳密一致。相対パスは入力 .ofd のディレクトリ基準でも解決。TPA の β は従来どおり geometry の材料 ID から決まる。省略時は geometry から構築 (従来動作) |
 | `pml` | `pml = <width[m]> [<R0>]` | 横方向境界の PML (複素座標伸長)。`width` = 層厚 [m] (4 辺の内側に確保)、`R0` = 目標往復振幅反射率 (既定 `1e-20`、かすめ入射 kx = k0·n0 基準で `sigma_max = -(m+1)ln(R0)/(2 k0 n0 W)`, m = 3)。指定時は従来の端部吸収体を無効化する。省略時は従来の吸収体 (後方互換) |
-| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析 (虚軸伝搬法)。導波条件 (n_clad < neff) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振。モードが見つからなければ警告を出してガウシアンで励振する)。曲げ (`bend`) は反映しない。`polarization = x \| y` では伝搬と同じ**半ベクトルのモード**を求める。`polarization = full` と併用すると**完全ベクトルのモード** (HE / EH / TE / TM) をブロック Davidson 法で求め、Ex を `/modes/mode<i>`、Ey を `/modes/mode<i>_y` に出力する。縮退した 2 偏波は x 偏波・y 偏波の順に揃え、`excite` では偏波角で合成する (`modes = 1` でも有効。楕円コアなど縮退の無い構造では偏波角を無視して警告する。完全ベクトルのモードは互いに厳密には直交しないため、`/trace/overlap` の和は 1 をわずかに超えることがある)。省略時は解析なし |
-| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを虚軸伝搬法 (`bpm/modes.cpp`) で求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化される (この電力とログの `output power` は面積要素を掛けない Σ\|E\|^2 で、`/trace/power` はこれに dx dy を掛けた値。絶対値は格子に依るので、比で使う)ため係数は分岐比のみを決める。各モードの位相は、振幅が最大の点 (同じ高さの山が複数あるときは y、x の小さい側) が正の実数になるように揃える。`polarization = full` では番号は**完全ベクトルのモード**の neff 降順 (`/modes/mode<i>` の i − 1。円形コアなら 0, 1 = HE11 の x / y 偏波、続いて TE01 など) で、偏波角が効くのは `mode 0` 単独のときだけ (それ以外で指定すると warning)。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
+| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析。導波条件 (n_clad < neff、「モード解析」の節を参照) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振。モードが見つからなければ警告を出してガウシアンで励振する)。曲げ (`bend`) は反映しない。`polarization = x \| y` では伝搬と同じ**半ベクトルのモード**を求める。`polarization = full` と併用すると**完全ベクトルのモード** (HE / EH / TE / TM) を求め、Ex を `/modes/mode<i>`、Ey を `/modes/mode<i>_y` に出力する。縮退した 2 偏波は x 偏波・y 偏波の順に揃える。`excite` は `launch = mode 0` と同じく**偏波角の基本モード**を使う (`modes = 1` でも有効。番号の順では選ばない)。省略時は解析なし |
+| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化される (この電力とログの `output power` は面積要素を掛けない Σ\|E\|^2 で、`/trace/power` はこれに dx dy を掛けた値。絶対値は格子に依るので、比で使う)ため係数は分岐比のみを決める。各モードの位相は、振幅が最大の点 (同じ高さの山が複数あるときは y、x の小さい側) が正の実数になるように揃える。`polarization = full` では番号は**完全ベクトルのモード**の neff 降順 (`/modes/mode<i>` の i − 1。円形コアなら 0, 1 = HE11 の x / y 偏波、続いて TE01 など) で、偏波角が効くのは `mode 0` 単独のときだけ (それ以外で指定すると warning)。`mode 0` 単独では番号でなく**偏波角の基本モード**を選ぶ (Si 細線の y 偏波のように 2 番目以降のモードになることもある)。0 / 90 度以外では x, y 両偏波の基本モードを cos, sin で合成するので、縮退の無い構造では伝搬とともに偏波が変わる (使った 2 本の neff・電力の割合・うなりの長さをログに出す)。コアの形が x, y 軸について対称でないときも、固有モードの組み合わせで指定した角度に合わせる。片方の偏波が導波しない構造では、導波する方だけを励振して警告する。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
 | `wlsweep` | `wlsweep = <0\|1>` | 波長掃引。`frequency2` の全点を順に計算し、各波長の透過率を `spectrum.csv` (lambda_m, frequency_Hz, transmission) へ出力する (1 点でも出力)。`/field` と HDF5 メタデータは**最終波長**の結果。省略時 (0) は先頭波長のみ = 従来動作。CUDA 版も対応 (実機未検証) |
 | `tpa` | `tpa = <material id> <beta[cm/GW]>` | 材料に二光子吸収 (TPA) 係数 beta を付与 (複数行可)。省略時は線形計算 |
 | `powersweep` | `powersweep = <Pmin[W]> <Pmax[W]> <npoints> [log\|lin]` | 入力パワー掃引 (既定 lin)。`activation_curve.csv` に P_out(P_in) を出力。省略時は従来の単発計算 |

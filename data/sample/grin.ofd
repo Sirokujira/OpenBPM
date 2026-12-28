@@ -17,7 +17,7 @@
 #      modes = 1 の出力 neff = 1.465062 (誤差 4e-6)。
 #      注: n0 = 軸上最大屈折率のため、導波判定を「neff > n0」で行うと
 #      モードが見つからない。判定は境界リングの屈折率と比較する
-#      (bpm/modes.cpp の wabpm_guided_threshold)
+#      (bpm/vmodes.cpp の wabpm_guided_threshold)
 OpenBPM 2 2
 title = GRIN lens via ripfile (BPM sample)
 

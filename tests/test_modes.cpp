@@ -1,13 +1,13 @@
 /*
 test_modes.cpp
 
-モードソルバ (bpm/modes.cpp の wabpm_find_modes) の単体テスト。
+モードソルバ (bpm/vmodes.cpp の wabpm_sv_find_modes) の単体テスト。
 
 ステップインデックス光ファイバの LP モードは弱導波近似で分散方程式
   u J_{l+1}(u) / J_l(u) = w K_{l+1}(w) / K_l(w),  u^2 + w^2 = V^2
 の解として厳密に求まる (u = a*sqrt(k0^2 ncore^2 - beta^2),
 w = a*sqrt(beta^2 - k0^2 nclad^2))。これを二分法で解いた neff と、
-虚軸伝搬法によるモードソルバの結果を比較する。
+モードソルバ (部分空間法) の結果を比較する。
 
 検証内容:
   1. シングルモードファイバ (V=2.26) の LP01 実効屈折率
@@ -104,7 +104,7 @@ static inline double coordm(long i, long N, double d)
 }
 
 static wabpm_params mode_params(int Nx, int Ny, double dx, double dy,
-                                double lambda, double n0, double nmax)
+                                double lambda, double n0)
 {
     wabpm_params W;
     W.Nx = Nx; W.Ny = Ny;
@@ -113,9 +113,7 @@ static wabpm_params mode_params(int Nx, int Ny, double dx, double dy,
     W.n0 = n0;
     W.wideangle = 0; W.pol = 0;
     W.symx = 0; W.symy = 0;
-    // a*mu_max ~ 0.5 となる虚軸ステップ幅
-    const double mu_max = W.k0 * W.k0 * (nmax * nmax - n0 * n0);
-    W.dz = 2.0 * W.k0 * W.n0 / mu_max;
+    W.dz = dx;   // モードソルバでは使わない
     return W;
 }
 
@@ -127,12 +125,12 @@ static void test_smf_lp01()
     const int Nx = 160, Ny = 160;
     const double dx = 40.0e-6 / Nx, dy = dx;
 
-    const wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad, ncore);
+    const wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad);
     const std::vector<cplx> n2 = fiber_n2(Nx, Ny, dx, dy, a, ncore, nclad);
 
     std::vector<cplx> modes((size_t)Nx * Ny);
     double neff = 0;
-    const int nFound = wabpm_find_modes(&W, n2.data(), 1, 20000, 1e-12, modes.data(), &neff);
+    const int nFound = wabpm_sv_find_modes(&W, n2.data(), 1, 500, 1e-10, modes.data(), &neff);
 
     const double neff_ana = exact_lp_neff(0, a, ncore, nclad, lambda);
     check_true("smf: found LP01", nFound == 1, "nFound = " + std::to_string(nFound));
@@ -155,14 +153,14 @@ static void test_fmf_lp01_lp11()
     const double dx = 40.0e-6 / Nx, dy = dx;
     const long N = (long)Nx * Ny;
 
-    const wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad, ncore);
+    const wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad);
     const std::vector<cplx> n2 = fiber_n2(Nx, Ny, dx, dy, a, ncore, nclad);
 
     // LP01 x1 + LP11 縮退ペア x2 = 3 モード
     const int nModes = 3;
     std::vector<cplx> modes((size_t)nModes * N);
     std::vector<double> neff(nModes);
-    const int nFound = wabpm_find_modes(&W, n2.data(), nModes, 20000, 1e-12,
+    const int nFound = wabpm_sv_find_modes(&W, n2.data(), nModes, 500, 1e-10,
                                         modes.data(), neff.data());
 
     const double neff01 = exact_lp_neff(0, a, ncore, nclad, lambda);
@@ -197,7 +195,7 @@ static void test_fmf_lp01_lp11()
     for (long i = 0; i < N; i++) {
         if (n2[i].real() > nclad * nclad * 1.0001) n2l[i] -= cplx(0.0, 2 * ncore * 1e-3);
     }
-    const int nl = wabpm_find_modes(&W, n2l.data(), 2, 20000, 1e-10, modes.data(), neff.data());
+    const int nl = wabpm_sv_find_modes(&W, n2l.data(), 2, 500, 1e-10, modes.data(), neff.data());
     check_true("fmf: lossy, found 2 modes", nl == 2, "nFound = " + std::to_string(nl));
     for (int p = 0; p < nl; p++) {
         double amax = 0;
@@ -227,7 +225,7 @@ static void test_highcontrast_multimode()
     const double ax = 1.2e-6, ay = 0.9e-6;   // 矩形コアの半幅
     const long N = (long)Nx * Ny;
 
-    wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad, ncore);
+    wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad);
     std::vector<cplx> n2((size_t)N);
     for (int iy = 0; iy < Ny; iy++) {
         for (int ix = 0; ix < Nx; ix++) {
@@ -241,7 +239,7 @@ static void test_highcontrast_multimode()
     const int nModes = 4;
     std::vector<cplx> modes((size_t)nModes * N);
     std::vector<double> neff(nModes);
-    const int nFound = wabpm_find_modes(&W, n2.data(), nModes, 60000, 1e-12,
+    const int nFound = wabpm_sv_find_modes(&W, n2.data(), nModes, 500, 1e-10,
                                         modes.data(), neff.data());
 
     check_true("multimode: found 4 modes", nFound == 4,
@@ -330,11 +328,11 @@ static void test_slab_te_tm()
     for (int pol = 1; pol <= 2; pol++) {          // 1 = x 偏波 (TM), 2 = y 偏波 (TE)
         // 参照屈折率は中間値 (1.5) にする : 以前はこの指定でスプリアス格子モードへ
         // 収束していた (find_modes が内部で境界屈折率に取り直すことの回帰検出)
-        wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, 1.5, n1);
+        wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, 1.5);
         W.pol = pol;
         std::vector<cplx> mode((size_t)N);
         double v = 0;
-        const int nf = wabpm_find_modes(&W, n2m.data(), 1, 40000, 1e-12, mode.data(), &v);
+        const int nf = wabpm_sv_find_modes(&W, n2m.data(), 1, 500, 1e-10, mode.data(), &v);
         const double neff = (nf == 1) ? std::sqrt(v * v - lam_y / (k0 * k0)) : 0.0;
         if (pol == 1) neff_tm = neff; else neff_te = neff;
         check_true(std::string("slab: ") + ((pol == 1) ? "TM" : "TE") + " mode found",
@@ -368,14 +366,10 @@ static double slab_odd_neff_analytic(double k0, double n1, double n2, double a, 
 
 // 2 モードスラブの高次モード (TE1 / TM1 = x について奇) の分散方程式との比較
 //
-// 半ベクトル (TM) の演算子は非エルミートだが、Gram-Schmidt の通常内積での
-// 減次 (deflation) でも高次モードが正しく得られることを確かめる。
 // y 方向は Ly = 2um の Dirichlet で、y に節を持つ「基本モードの複製」が x 奇モードより
 // 先に並ぶため、x の偶奇と y の節数でモードを同定する (y 基本モードは厳密に補正)。
 // 許容誤差 : dx = 25nm での実測 TE1 +1.3e-3 / TM1 +1.7e-3 で、dx を半分にすると
 // 1/4 (O(dx^2)) になることを確認済み。
-// 回帰検出 : 格子スケールの仕上げを c = 1 だけで行うと細かい格子 (dx = 6.25nm) で
-// TM1 が反復上限までに収束しなかった (段階 2 を c = 16 にして解消)。
 static void test_slab_higher_order()
 {
     const double lambda = 1.55e-6;
@@ -395,12 +389,12 @@ static void test_slab_higher_order()
     const double lam_y = -(4.0 / (dy * dy)) * sy * sy;
 
     for (int pol = 1; pol <= 2; pol++) {
-        wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, n2, n1);
+        wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, n2);
         W.pol = pol;
         const int nm = 5;
         std::vector<cplx> md((size_t)nm * N);
         std::vector<double> ne(nm);
-        const int nf = wabpm_find_modes(&W, n2m.data(), nm, 40000, 1e-12, md.data(), ne.data());
+        const int nf = wabpm_sv_find_modes(&W, n2m.data(), nm, 500, 1e-10, md.data(), ne.data());
         double got = 0;
         for (int m = 0; m < nf; m++) {
             const cplx *e = &md[(size_t)m * N];
@@ -432,10 +426,7 @@ static void test_slab_higher_order()
 
 // 方向性結合器 (同一 2 コア) の超モード (偶 / 奇)
 //
-// 弱く導波する高次モード (奇超モード) は mu = k0^2 (neff^2 - nclad^2) が小さいため、
-// 虚軸伝搬の選択段階を Cayley 写像 (1+a mu)/(1-a mu) で行うと高周波格子モードに
-// 負けてスプリアス状態に落ち、「1 / 2 converged」となっていた (data/fiber_coupler.ofd)。
-// 選択段階を後退オイラー 1/(1 - a mu) にした修正の回帰検出を兼ねる。
+// 奇超モードはクラッドとの差が小さく、見落としやすい (data/fiber_coupler.ofd)。
 //
 // 検証 (いずれも解析的な基準):
 //   1. 偶 / 奇の 2 本が見つかり、x について偶関数 / 奇関数であること (厳密な対称性)
@@ -465,10 +456,10 @@ static void test_coupler_supermodes()
             n2[ix + (long)iy * Nx] = cplx(n * n, 0.0);
         }
     }
-    const wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad, ncore);
+    const wabpm_params W = mode_params(Nx, Ny, dx, dy, lambda, nclad);
     std::vector<cplx> modes((size_t)2 * N);
     double neff[2] = {0, 0};
-    const int nFound = wabpm_find_modes(&W, n2.data(), 2, 20000, 1e-12, modes.data(), neff);
+    const int nFound = wabpm_sv_find_modes(&W, n2.data(), 2, 500, 1e-10, modes.data(), neff);
     check_true("coupler: found even + odd supermodes", nFound == 2,
                "nFound = " + std::to_string(nFound));
     if (nFound < 2) return;
@@ -509,7 +500,7 @@ static void test_coupler_supermodes()
 
 int main()
 {
-    std::printf("=== wabpm_find_modes unit tests ===\n");
+    std::printf("=== wabpm_sv_find_modes unit tests ===\n");
     test_smf_lp01();
     test_fmf_lp01_lp11();
     test_highcontrast_multimode();

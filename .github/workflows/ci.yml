@@ -196,12 +196,11 @@ jobs:
                print "GRIN mode OK: neff = " $NF; ok = 1 }
                END { if (!ok) { print "FAIL: neff line not found"; exit 1 } }' obpm.log
 
-      # 高コントラストスラブのモード解析 : 偏波に応じたモードが求まることと、導波判定・
-      # 虚軸伝搬の 2 段階反復 (格子スケールでの仕上げ) の回帰検出。
+      # 高コントラストスラブのモード解析 : 偏波に応じたモードが求まることと、導波判定の回帰検出。
       # コアが y の上下端に達する形状なので、導波判定を境界リング全体の最大値で
       # 行う退行が入ると「modes : 0 / 1」となり neff 行が消える。
       #   polarization = x (半ベクトル) : TM0 の厳密解 1.355680 (y 方向の閉じ込めを含む) と比較。±3e-3
-      #   scalar (虚軸伝搬)             : TE0 の厳密解 1.674176 に y 方向の閉じ込め (-1.7e-3) と
+      #   scalar                        : TE0 の厳密解 1.674176 に y 方向の閉じ込め (-1.7e-3) と
       #                                   離散化 (+1e-3) を含めたログ値 1.673451 と比較。±3e-3
       - name: Smoke test — high-contrast slab mode (TM / TE dispersion)
         run: |
@@ -222,7 +221,7 @@ jobs:
 
       # 完全ベクトル BPM : 空気中のシリカ細線 (n = 1.45 / 1.0, a = 0.5um) を HE11 型モードで
       # 励振する。判定 (期待値は data/sample/fullvec_nanowire.ofd と tests/test_fullvec.cpp):
-      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179163 (階段近似 +2.7e-3)。
+      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179144 (階段近似 +2.7e-3)。
       #     ±4e-3。スカラー (LP01 = 1.2259) に退行すると 0.05 ずれて検出できる
       #   - Ey 電力比 : 厳密場 1.0549e-2 に対し実測 1.0642e-2 (+0.9%)。±5%。
       #     交差項が効かない (半ベクトルに退行) と 0 になる
@@ -344,8 +343,8 @@ jobs:
           cd /tmp/smoke-fvsym
           "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out fullvec_symmetry.ofd
           grep -q "normal end" obpm.log
-          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179163; if (e < 0) e = -e
-               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179163"; exit 1 } a = 1 }
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179144; if (e < 0) e = -e
+               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179144"; exit 1 } a = 1 }
                /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
                if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
                END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
@@ -572,7 +571,7 @@ jobs:
 
       # 完全ベクトル BPM : 空気中のシリカ細線 (n = 1.45 / 1.0, a = 0.5um) を HE11 型モードで
       # 励振する。判定 (期待値は data/sample/fullvec_nanowire.ofd と tests/test_fullvec.cpp):
-      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179163 (階段近似 +2.7e-3)。
+      #   - neff : ベクトル厳密解 HE11 = 1.176447 に対し実測 1.179144 (階段近似 +2.7e-3)。
       #     ±4e-3。スカラー (LP01 = 1.2259) に退行すると 0.05 ずれて検出できる
       #   - Ey 電力比 : 厳密場 1.0549e-2 に対し実測 1.0642e-2 (+0.9%)。±5%。
       #     交差項が効かない (半ベクトルに退行) と 0 になる
@@ -694,8 +693,8 @@ jobs:
           cd /tmp/smoke-fvsym
           "$GITHUB_WORKSPACE/bin/obpm" -n 2 -no-fdtd-out fullvec_symmetry.ofd
           grep -q "normal end" obpm.log
-          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179163; if (e < 0) e = -e
-               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179163"; exit 1 } a = 1 }
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179144; if (e < 0) e = -e
+               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179144"; exit 1 } a = 1 }
                /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
                if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
                END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }
@@ -950,8 +949,8 @@ jobs:
           cp ../data/sample/fullvec_symmetry.ofd .
           ../bin/obpm.exe -n 2 -no-fdtd-out fullvec_symmetry.ofd
           grep -q "normal end" obpm.log
-          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179163; if (e < 0) e = -e
-               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179163"; exit 1 } a = 1 }
+          awk '/full-vector fundamental mode, neff/ { v = $8 + 0; e = v - 1.179144; if (e < 0) e = -e
+               if (e > 5e-6) { print "FAIL: quarter-domain neff " v " vs full-domain 1.179144"; exit 1 } a = 1 }
                /Ey power fraction at z_end/ { f = $9 + 0; r = f / 1.0549e-2 - 1; if (r < 0) r = -r
                if (r > 0.05) { print "FAIL: Ey fraction " f; exit 1 } b = 1 }
                END { if (!a || !b) { print "FAIL: full-vector log lines missing"; exit 1 }

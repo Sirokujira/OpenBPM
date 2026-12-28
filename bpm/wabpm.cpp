@@ -301,15 +301,6 @@ int wabpm_step(const wabpm_params *W, cplx *E, const cplx *n2)
 	return 1;
 }
 
-void wabpm_imagdist_step(const wabpm_params *W, cplx *E, const cplx *n2)
-{
-	// 虚軸伝搬 (z -> -i z) : d± が実数になり、伝搬演算子
-	// (1 - a P)^-1 (1 + a P) は P の固有値 (実効屈折率) が大きい
-	// モードほど大きな利得を持つ -> べき乗法で基本モードへ収束する
-	const double a = W->dz / (4 * W->k0 * W->n0);
-	adi_step(W, E, n2, cplx(-a, 0.0), cplx(a, 0.0));
-}
-
 void wabpm_imagdist_step_be(const wabpm_params *W, cplx *E, const cplx *n2)
 {
 	// 後退オイラー : (1 - a Px)(1 - a Py) E' = E (陽的部分なし = dm = 0)
@@ -556,12 +547,6 @@ static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *
 	}
 	delete[] buf;
 	return (it <= maxit) ? it : -maxit;
-}
-
-int wabpm_fv_imagdist_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, int backward_euler)
-{
-	const double a = W->dz / (4 * W->k0 * W->n0);
-	return fv_adi(W, Ex, Ey, n2, cplx(-a, 0.0), backward_euler ? cplx(0.0, 0.0) : cplx(a, 0.0));
 }
 
 void wabpm_fv_apply_P(const wabpm_params *W, const cplx *Ex, const cplx *Ey,

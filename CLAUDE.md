@@ -19,7 +19,7 @@ OpenFDTD-X (GUI) から QProcess で起動される処理カーネルでもあ�
 # ビルドタイプ未指定時は Release (最適化あり) が既定。デバッグは -DCMAKE_BUILD_TYPE=Debug
 cmake -S . -B build -DWITH_CUDA=OFF -DWITH_MPI=OFF -DWITH_TESTS=ON
 cmake --build build -j
-ctest --test-dir build --output-on-failure   # 解析解との比較検証 (20本、要 h5py/numpy)
+ctest --test-dir build --output-on-failure   # 解析解との比較検証 (21本、要 h5py/numpy)
 ```
 
 ```sh
@@ -61,13 +61,12 @@ python3 tools/plot_ixz.py time_series_data.h5
 | `cuda/solve_bpm.cu` | 同 CUDA 版。**sol 側と鏡写しに保つこと** (下記ルール参照) |
 | `bpm/FDBPMpropagator.c/.cu` | スカラー近軸カーネル (BPM-MATLAB 移植、改変は上流照合必須) |
 | `bpm/wabpm.cpp/.cu` | 広角/半ベクトルの一般化 ADI (倍精度) |
-| `bpm/modes.cpp` | モードソルバ (虚軸伝搬法)。`launch = mode` と `modes = <n>` から使用 |
-| `bpm/vmodes.cpp` | 完全ベクトル・半ベクトルのモードソルバ (ブロック Davidson 法, Eigen 使用)。`polarization = full/x/y` の `modes = <n>` と高次の `launch = mode` から使用 |
+| `bpm/vmodes.cpp` | スカラー・半ベクトル・完全ベクトル共通のモードソルバ (ブロック Davidson 法, Eigen 使用)、導波のしきい値、偏波角の基本モードの合成。`modes = <n>` と `launch = mode` から使用 |
 | `sol/input_data.c` | .ofd パーサ。BPM 拡張キーワードもここ |
 | `include/` | ヘッダ。グローバル状態は `obpm.h` (EXTERN パターン)、BPM API は `include/bpm/` |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `mpi/`, `cuda_mpi/` | MPI 版 (FDTD のみ、BPM 未対応) |
-| `tests/` | ctest 20 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引 / 不均一メッシュ / 励振の偏波角 / 分散性材料 / 対称境界 / 入力の検査 / 後処理 / 近軸の吸収 / 使用メモリ / スレッド並列) |
+| `tests/` | ctest 21 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引 / 不均一メッシュ / 励振の偏波角 / 分散性材料 / 対称境界 / 入力の検査 / 後処理 / 近軸の吸収 / モードの選択 / 使用メモリ / スレッド並列) |
 | `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`)・MPI の分割検証 (`check_mpi_ranks.py`) |
 | `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、`--mpi` で CUDA + MPI 版、Linux + gcc) |
 | `data/` | OpenFDTD 形式 (.ofd) のサンプル入力。理論値との比較ポイントをコメントに記載 |

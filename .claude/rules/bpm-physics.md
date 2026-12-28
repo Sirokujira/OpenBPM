@@ -27,7 +27,8 @@ paths:
 - 近軸スカラー: `bpm/FDBPMpropagator.c(.cu)` — 位相 multiplier + ADI。
 - 広角 Pade(1,1) / 半ベクトル: `bpm/wabpm.cpp(.cu)` — 屈折率項を演算子に含む一般化 ADI
   (`(1 + d+P)E' = (1 + d-P)E`)。倍精度。
-- モード解析: `bpm/modes.cpp` — 虚軸伝搬 + Gram-Schmidt。neff は Rayleigh 商。
+- モード解析: `bpm/vmodes.cpp` — ブロック Davidson 法 (全偏波、`modes` と `launch = mode` で共通)。モードを 1 本ずつ求める方法
+  (虚軸伝搬 + 直交化) は、近接した組が混ざったまま収束したと誤判定するので使わない。
 - 半ベクトル (Stern) 差分は非対称。均一媒質で標準ラプラシアンに一致することが検算点。
 
 ## 変更時の必須検証

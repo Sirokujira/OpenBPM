@@ -235,9 +235,9 @@ def main():
         if overlap.shape[0] > 1:
             ax.plot(zum, overlap.sum(axis=0), "k--", lw=1, label="sum")
         ax.set_xlabel("z [um]")
-        ax.set_ylabel("power fraction")
+        ax.set_ylabel("overlap $\\eta_m$")
         ax.set_title("Mode coupling ratio (/trace/overlap)")
-        ax.set_ylim(0, 1.05)
+        ax.set_ylim(0, max(1.05, 1.05 * float(overlap.sum(axis=0).max())))   # 直交しないモードでは和が 1 を超える
         ax.grid(alpha=0.3)
         ax.legend(fontsize=8)
         fig.tight_layout()

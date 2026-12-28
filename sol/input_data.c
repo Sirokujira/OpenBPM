@@ -792,7 +792,7 @@ int input_data(FILE *fp)
 			}
 		}
 		else if (!strcmp(strkey, "modes")) {
-			// modes = <nModes> [excite] : 入力断面のモード解析 (虚軸伝搬法)。
+			// modes = <nModes> [excite] : 入力断面のモード解析 (bpm/vmodes.cpp)。
 			// neff を obpm.log へ、モード形状を /modes へ出力する。
 			// excite 指定で入射ビームを基本モードに置き換える (モード整合励振)
 			BPM.nmodes = atoi(token[2]);
@@ -804,7 +804,7 @@ int input_data(FILE *fp)
 		}
 		else if (!strcmp(strkey, "launch")) {
 			// launch = gauss | mode [<m>[:<coef>] ...] : 励振方法 (既定 gauss)
-			// mode 指定時は先頭スライスの屈折率分布から導波モードを虚軸伝搬法で
+			// mode 指定時は先頭スライスの屈折率分布から導波モードを
 			// 求めて励振する (m 省略時は基本モード 0)。複数指定すると重ね合わせ、
 			// <m>:<coef> で係数を与える (省略時 1)。入力電力は feed 電圧^2 に
 			// 正規化されるため、係数は分岐比のみを決める
