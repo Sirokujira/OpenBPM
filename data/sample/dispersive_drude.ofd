@@ -1,0 +1,34 @@
+# OpenBPM sample : 分散性材料 (material の type = 2) の波長掃引
+#
+# 自由電子 (Drude) の吸収を持つ一様な媒質にガウシアンビームを通し、波長ごとの透過率を求める。
+#
+#   material = 2 <einf> <ae> <be> <ce>
+#   eps(omega) = einf + ae/(i omega) + be/(ce + i omega)
+#   Drude : ae = +wp^2/nu, be = -wp^2/nu, ce = nu
+#           eps = einf - wp^2/(omega^2 - i omega nu)
+#   ここでは einf = 12, wp = 3e14 [rad/s], nu = 3e13 [1/s]
+#
+# 期待される動作 (tests/check_dispersive.py が検証する):
+#   各波長の透過率 (spectrum.csv) = exp(-2 k0 ni L), n = nr - i ni = sqrt(eps(omega)), L = 100um
+#   波長が長いほど吸収が大きい (自由キャリア吸収。ほぼ波長の 2 乗に比例)
+OpenBPM 2 2
+title = dispersive (Drude) material
+
+xmesh = -20e-6 80 20e-6
+ymesh = -20e-6 80 20e-6
+zmesh = 0 100 100e-6
+
+material = 2 12 3e15 -3e15 3e13
+geometry = 2 1 -20e-6 20e-6 -20e-6 20e-6 0 100e-6
+
+feed = Z 0 0 0 1 0 0
+beam = 6e-6
+
+# 波長 1.55 - 1.30um を 5 点
+frequency2 = 1.93414489e14 2.30609583e14 4
+wlsweep = 1
+
+solver = 100 10 1e-3
+abc = 0
+
+end

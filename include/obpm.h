@@ -79,6 +79,7 @@ extern "C" {
 #define IHY(i,j,k) iHy[NA(i,j,k)]
 #define IHZ(i,j,k) iHz[NA(i,j,k)]
 
+#define LINESIZE 16384   // 入力ファイル 1 行の最大長 (BUFSIZ は MSVC では 512 しかない)
 #define MAX(x,y) ((x) > (y) ? (x) : (y))
 #define MIN(x,y) ((x) < (y) ? (x) : (y))
 #define NINT(l,d) ((int)((l) / (d) + 0.5))
@@ -276,6 +277,9 @@ EXTERN int          VECTOR;                  // 0=no-vector, 1=vector
 
 EXTERN char         Title[256];              // title
 EXTERN char         InputPath[1024];         // 入力 .ofd のパス (ripfile の相対解決用)
+EXTERN char         InputWarn[4096];         // 入力の警告 (input_data が画面にも出す。main がログへ書く)
+EXTERN int          UniformMesh;             // 1 : 不均一メッシュを等間隔に置き直す (BPM 用。input_data の前に設定, 既定 0)
+EXTERN double       MeshRange[3][2];         // 置き直した軸の元のセル幅 [最小, 最大] (x/y/z。0 = 置き直していない)
 
 EXTERN int          Nx, Ny, Nz;              // number of cells
 EXTERN int          iMin, iMax, jMin, jMax, kMin, kMax;  // non-MPI : 0, Nx, 0, Ny, 0, Nz

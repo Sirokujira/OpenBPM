@@ -35,6 +35,7 @@ int main(int argc, char *argv[])
 	char fn_out[BUFSIZ] = "obpm.out";
 	args(argc, argv, &nthread, &prompt, &fdtd_out, fn_in, fn_out);
 	strcpy(InputPath, fn_in);   // ripfile の相対パス解決に使用
+	UniformMesh = 1;            // BPM は等間隔格子で解く
 	//printf("%d %d %s %s\n", nthread, prompt, fn_in, fn_out);
 
 	// set number of threads
@@ -75,6 +76,12 @@ int main(int argc, char *argv[])
 		// thread and process
 		sprintf(str, "CPU, thread=%d, process=1, vector=%s", nthread, (VECTOR ? "on" : "off"));
 		monitor1(fp_log, str);
+	}
+
+	// 入力の警告 (画面には input_data が出力済み)
+	if (io && (InputWarn[0] != '\0')) {
+		fputs(InputWarn, fp_log);
+		fflush(fp_log);
 	}
 
 	// plot geometry 3d and exit
@@ -129,7 +136,11 @@ int main(int argc, char *argv[])
 			}
 			if (!ierr) {
 				writeout(fp_out);
-				fclose(fp_out);
+				const int werr = ferror(fp_out);
+				if ((fclose(fp_out) != 0) || werr) {   // ディスクの空き不足など
+					printf("*** file %s write error.\n", fn_out);
+					ierr = 1;
+				}
 			}
 		}
 	}
@@ -193,7 +204,10 @@ static void args(int argc, char *argv[],
 			*fdtd_out = 0;
 		}
 		else if (!strcmp(*argv, "-out")) {
-			argc--;
+			if (--argc == 0) {
+				printf("%s\n", usage);
+				exit(1);
+			}
 			strcpy(fn_out, *++argv);
 		}
 		else if (!strcmp(*argv, "--help")) {
@@ -203,6 +217,9 @@ static void args(int argc, char *argv[],
 		else if (!strcmp(*argv, "--version")) {
 			printf("%s Ver.%d.%d.%d\n", PROGRAM, VERSION_MAJOR, VERSION_MINOR, VERSION_BUILD);
 			exit(0);
+		}
+		else if ((*argv)[0] == '-') {
+			printf("*** warning : unknown option %s is ignored.\n", *argv);
 		}
 		else {
 			strcpy(fn_in, *argv);

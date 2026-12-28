@@ -311,6 +311,7 @@ if (WITH_CUDA)
 
             set(MPI_SOURCES2
                 ${CMAKE_SOURCE_DIR}/mpi/comm.c
+                ${CMAKE_SOURCE_DIR}/mpi/outputSurface.c
                 ${CMAKE_SOURCE_DIR}/mpi/setup_mpi.c
             )
 
@@ -665,6 +666,44 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --ofd "${CMAKE_SOURCE_DIR}/data/spectrum_sweep.ofd"
                          --workdir "${CMAKE_BINARY_DIR}/wlsweep_test")
+
+        # 不均一メッシュ (等間隔への置き直し) : neff と損失区間の透過率を解析解と比較する
+        add_test(NAME nonuniform_mesh_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_nonuniform_mesh.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --ofd "${CMAKE_SOURCE_DIR}/data/sample/nonuniform_mesh.ofd"
+                         --workdir "${CMAKE_BINARY_DIR}/nonuniform_test")
+
+        # 完全ベクトルのモード励振 (modes = 1 excite) : 縮退した 2 偏波を偏波角で合成すること
+        add_test(NAME excite_angle_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_excite_angle.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --ofd "${CMAKE_SOURCE_DIR}/data/sample/vector_modes.ofd"
+                         --workdir "${CMAKE_BINARY_DIR}/excite_angle_test")
+
+        # 分散性材料 : 透過率と neff を解析解と比較する
+        add_test(NAME dispersive_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_dispersive.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --ofd "${CMAKE_SOURCE_DIR}/data/sample/dispersive_drude.ofd"
+                         --workdir "${CMAKE_BINARY_DIR}/dispersive_test")
+
+        # 対称境界 : 半領域の計算が全領域と一致すること (一様 / テーパ)。TPA の領域がテーパに追従すること
+        add_test(NAME symmetry_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_symmetry.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/symmetry_test")
+
+        # 入力の書き間違い : エラーか警告になること (黙って読み違えない)
+        add_test(NAME input_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_input.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/input_test")
     endif()
 endif()
 

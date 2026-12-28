@@ -189,6 +189,27 @@ static void test_fmf_lp01_lp11()
     }
     check_true("fmf: orthogonality", maxovl < 1e-6,
                "max |<m_p, m_q>| = " + std::to_string(maxovl));
+
+    // 損失のある材料 (n2 が複素) でも、モードの位相が揃っていること。最大振幅の点が正の実数になる。
+    // 損失は弱い (ni = 1e-3, Im(n2)/dn2 = 0.3) ので、コア内の位相の変化は小さい。
+    // モード間の位相差は重ね合わせ励振 (launch = mode 0 1) のビームの形を決める
+    std::vector<cplx> n2l(n2);
+    for (long i = 0; i < N; i++) {
+        if (n2[i].real() > nclad * nclad * 1.0001) n2l[i] -= cplx(0.0, 2 * ncore * 1e-3);
+    }
+    const int nl = wabpm_find_modes(&W, n2l.data(), 2, 20000, 1e-10, modes.data(), neff.data());
+    check_true("fmf: lossy, found 2 modes", nl == 2, "nFound = " + std::to_string(nl));
+    for (int p = 0; p < nl; p++) {
+        double amax = 0;
+        cplx peak = 0.0;
+        for (long i = 0; i < N; i++) {
+            const cplx v = modes[(size_t)p * N + i];
+            if (std::abs(v) > amax) { amax = std::abs(v); peak = v; }
+        }
+        // LP11 は符号の違う 2 つの山が同じ高さなので、位相は 0 か pi のどちらか
+        const double c = (p == 0) ? peak.real() / amax : std::fabs(peak.real()) / amax;
+        check_true("fmf: lossy, mode phase", c > 0.99, "cos(phase) = " + std::to_string(c));
+    }
 }
 
 // 高コントラスト矩形コアで複数モードが確実に見つかること (回帰テスト)

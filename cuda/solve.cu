@@ -37,6 +37,10 @@ void solve(int io, double *tdft, FILE *fp)
 
     // HDF5ファイルの作成
     file_id = H5Fcreate(FILE_NAME, H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+    if (file_id < 0) {
+        fprintf(stderr, "*** file %s open error.\n", FILE_NAME);
+        exit(1);
+    }
 
     // time step iteration
     int itime;
@@ -307,8 +311,8 @@ void solve(int io, double *tdft, FILE *fp)
                     for (int nn = 0; nn < NN; nn++) {
                         double p_value[3] = {
                             cEx_r[n0 + nn] * cHy_r[n0 + nn] - cEy_r[n0 + nn] * cHx_r[n0 + nn],
-                            cEy_r[n0 + nn] * cEz_r[n0 + nn] - cEz_r[n0 + nn] * cHy_r[n0 + nn],
-                            cEz_r[n0 + nn] * cHx_r[n0 + nn] - cEx_r[n0 + nn] * cEz_r[n0 + nn]
+                            cEy_r[n0 + nn] * cHz_r[n0 + nn] - cEz_r[n0 + nn] * cHy_r[n0 + nn],
+                            cEz_r[n0 + nn] * cHx_r[n0 + nn] - cEx_r[n0 + nn] * cHz_r[n0 + nn]
                         };
 
                         hsize_t p_offset[4] = {0, ifreq, nn, 0};

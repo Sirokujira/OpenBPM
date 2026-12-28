@@ -6,6 +6,15 @@ input2.c
 #include "obpm_prototype.h"
 
 
+// 節点 i を囲むセル中心間の距離。領域の端の節点では端のセル幅 (c[-1], c[n] は無い)
+static double dcenter(int i, int n, const double *node, const double *c)
+{
+    if (i <= 0) return node[1] - node[0];
+    if (i >= n) return node[n] - node[n - 1];
+    return c[i] - c[i - 1];
+}
+
+
 // index and length
 static void getindex(char dir, double x, double y, double z,
     int *i, int *j, int *k, double *dx, double *dy, double *dz)
@@ -15,24 +24,24 @@ static void getindex(char dir, double x, double y, double z,
         *j = nearest(y, 0, Ny,     Yn);
         *k = nearest(z, 0, Nz,     Zn);
         *dx = Xn[*i + 1] - Xn[*i];
-        *dy = (Ny > 1) ? (Yc[*j] - Yc[*j - 1]) : (Yn[1] - Yn[0]);
-        *dz = (Nz > 1) ? (Zc[*k] - Zc[*k - 1]) : (Zn[1] - Zn[0]);
+        *dy = dcenter(*j, Ny, Yn, Yc);
+        *dz = dcenter(*k, Nz, Zn, Zc);
     }
     else if (dir == 'Y') {
         *j = nearest(y, 0, Ny - 1, Yc);
         *k = nearest(z, 0, Nz,     Zn);
         *i = nearest(x, 0, Nx,     Xn);
         *dy = Yn[*j + 1] - Yn[*j];
-        *dz = (Nz > 1) ? (Zc[*k] - Zc[*k - 1]) : (Zn[1] - Zn[0]);
-        *dx = (Nx > 1) ? (Xc[*i] - Xc[*i - 1]) : (Xn[1] - Xn[0]);
+        *dz = dcenter(*k, Nz, Zn, Zc);
+        *dx = dcenter(*i, Nx, Xn, Xc);
     }
     else if (dir == 'Z') {
         *k = nearest(z, 0, Nz - 1, Zc);
         *i = nearest(x, 0, Nx,     Xn);
         *j = nearest(y, 0, Ny,     Yn);
         *dz = Zn[*k + 1] - Zn[*k];
-        *dx = (Nx > 1) ? (Xc[*i] - Xc[*i - 1]) : (Xn[1] - Xn[0]);
-        *dy = (Ny > 1) ? (Yc[*j] - Yc[*j - 1]) : (Yn[1] - Yn[0]);
+        *dx = dcenter(*i, Nx, Xn, Xc);
+        *dy = dcenter(*j, Ny, Yn, Yc);
     }
 }
 
@@ -107,6 +116,39 @@ void setup_node(int nxr, int nyr, int nzr, double *xr, double *yr, double *zr, i
         printf("Zn[%d]=%.5f\n", k, Zn[k] * 1e3);
     }
 */
+}
+
+
+// 不均一メッシュを、同じ範囲・同じセル数の等間隔メッシュに置き直す (BPM 用)
+//   BPM のカーネルは等間隔格子の差分を使う。屈折率だけを不均一な座標で配置すると、
+//   コアの幅や z 方向の区間長が入力と違う形状を解くことになるため、形状・給電点・出力の
+//   座標もすべて等間隔の格子に揃える。等間隔の軸 (相対 1e-6 以内) には触れない。
+void setup_uniform_mesh(void)
+{
+    double *node[] = {Xn, Yn, Zn};
+    const int ncell[] = {Nx, Ny, Nz};
+
+    for (int a = 0; a < 3; a++) {
+        double *p = node[a];
+        const int n = ncell[a];
+        double dmin = p[1] - p[0];
+        double dmax = dmin;
+        for (int i = 1; i < n; i++) {
+            const double d = p[i + 1] - p[i];
+            dmin = MIN(dmin, d);
+            dmax = MAX(dmax, d);
+        }
+        MeshRange[a][0] = MeshRange[a][1] = 0;
+        if ((dmax - dmin) > (1e-6 * dmax)) {
+            const double p0 = p[0];
+            const double d = (p[n] - p0) / n;
+            for (int i = 1; i < n; i++) {
+                p[i] = p0 + (i * d);
+            }
+            MeshRange[a][0] = dmin;
+            MeshRange[a][1] = dmax;
+        }
+    }
 }
 
 
@@ -203,82 +245,9 @@ double waveform(double t)
     return exp(-pow((t - t0) / tau, 2)) * cos(2 * PI * f0 * (t - t0));
 }
 
-void setup_planewave2(void)
-{
-    // 光の波長と周波数の設定
-    //const double wavelength = 500e-9; // 500 nm
-    //const double f0 = C / wavelength; // 周波数
-    const double f0 = (Freq2[0] + Freq2[NFreq2 - 1]) / 2;
-
-    // 入射角の設定（必要に応じて変更）
-    //Planewave.theta = 0.0; // 入射角 θ
-    //Planewave.phi = 0.0;   // 入射角 φ
-
-    // ラジアンへの変換
-    const double cost = cos(Planewave.theta * DTOR);
-    const double sint = sin(Planewave.theta * DTOR);
-    const double cosp = cos(Planewave.phi   * DTOR);
-    const double sinp = sin(Planewave.phi   * DTOR);
-
-    // 単位ベクトルの計算
-    double r1[3], t1[3], p1[3];
-    r1[0] = + sint * cosp;
-    r1[1] = + sint * sinp;
-    r1[2] = + cost;
-    t1[0] = + cost * cosp;
-    t1[1] = + cost * sinp;
-    t1[2] = - sint;
-    p1[0] = - sinp;
-    p1[1] = + cosp;
-    p1[2] = 0;
-
-    // 伝搬ベクトルの設定
-    Planewave.ri[0] = - r1[0];
-    Planewave.ri[1] = - r1[1];
-    Planewave.ri[2] = - r1[2];
-
-    // 電界の設定
-    if (Planewave.pol == 1) {
-        // 垂直偏波
-        Planewave.ei[0] = - t1[0];
-        Planewave.ei[1] = - t1[1];
-        Planewave.ei[2] = - t1[2];
-    }
-    else if (Planewave.pol == 2) {
-        // 水平偏波
-        Planewave.ei[0] = + p1[0];
-        Planewave.ei[1] = + p1[1];
-        Planewave.ei[2] = + p1[2];
-    }
-
-    // 磁界の計算（H = E × r）
-    Planewave.hi[0] = (Planewave.ei[1] * r1[2]) - (Planewave.ei[2] * r1[1]);
-    Planewave.hi[1] = (Planewave.ei[2] * r1[0]) - (Planewave.ei[0] * r1[2]);
-    Planewave.hi[2] = (Planewave.ei[0] * r1[1]) - (Planewave.ei[1] * r1[0]);
-
-    // 初期位置の設定
-    const double r = sqrt((Xn[0] - Xn[Nx]) * (Xn[0] - Xn[Nx]) +
-                          (Yn[0] - Yn[Ny]) * (Yn[0] - Yn[Ny]) +
-                          (Zn[0] - Zn[Nz]) * (Zn[0] - Zn[Nz])) / 2 + (0.5 * SPEED_OF_LIGHT / f0);
-    printf("%f\n", r);
-    Planewave.r0[0] = ((Xn[0] + Xn[Nx]) / 2 - (r * Planewave.ri[0]));
-    Planewave.r0[1] = ((Yn[0] + Yn[Ny]) / 2 - (r * Planewave.ri[1]));
-    Planewave.r0[2] = ((Zn[0] + Zn[Nz]) / 2 - (r * Planewave.ri[2]));
-    printf("%f %f %f\n", Planewave.r0[0], Planewave.r0[1], Planewave.r0[2]);
-
-    // 波形パラメータの設定
-    Planewave.ai = 1.0; // 振幅を適切に設定
-
-    // 周波数配列の設定（単一周波数の場合）
-    //Freq2[0] = f0;
-    //NFreq2 = 1;
-}
-
 // plane wave
 void setup_planewave(void)
 {
-    printf("setup_planewave.\n");
-
     const double cost = cos(Planewave.theta * DTOR);
     const double sint = sin(Planewave.theta * DTOR);
     const double cosp = cos(Planewave.phi   * DTOR);
@@ -300,8 +269,6 @@ void setup_planewave(void)
     Planewave.ri[0] = - r1[0];
     Planewave.ri[1] = - r1[1];
     Planewave.ri[2] = - r1[2];
-    printf("propagation vector.\n");
-    printf("%.10f %.10f %.10f\n", Planewave.r0[0], Planewave.r0[1], Planewave.r0[2]);
 
     // E
     if      (Planewave.pol == 1) {
@@ -316,30 +283,21 @@ void setup_planewave(void)
         Planewave.ei[1] = + p1[1];
         Planewave.ei[2] = + p1[2];
     }
-    printf("E.\n");
-    printf("%.10f %.10f %.10f\n", Planewave.ei[0], Planewave.ei[1], Planewave.ei[2]);
 
     // H = E X r
     Planewave.hi[0] = (Planewave.ei[1] * r1[2]) - (Planewave.ei[2] * r1[1]);
     Planewave.hi[1] = (Planewave.ei[2] * r1[0]) - (Planewave.ei[0] * r1[2]);
     Planewave.hi[2] = (Planewave.ei[0] * r1[1]) - (Planewave.ei[1] * r1[0]);
-    printf("H.\n");
-    printf("%.10f %.10f %.10f\n", Planewave.hi[0], Planewave.hi[1], Planewave.hi[2]);
 
     // initial position
     const double f0 = (Freq2[0] + Freq2[NFreq2 - 1]) / 2;
     const double r = sqrt((Xn[0] - Xn[Nx]) * (Xn[0] - Xn[Nx]) +
                           (Yn[0] - Yn[Ny]) * (Yn[0] - Yn[Ny]) +
                           (Zn[0] - Zn[Nz]) * (Zn[0] - Zn[Nz])) / 2 + (0.5 * SPEED_OF_LIGHT / f0);
-    //const double r = 10;
-    printf("%.10f\n", r); // 0.000003
 
     Planewave.r0[0] = ((Xn[0] + Xn[Nx]) / 2 - (r * Planewave.ri[0]));
     Planewave.r0[1] = ((Yn[0] + Yn[Ny]) / 2 - (r * Planewave.ri[1]));
     Planewave.r0[2] = ((Zn[0] + Zn[Nz]) / 2 - (r * Planewave.ri[2]));
-    Planewave.r0[2] = 0.0000005;
-    printf("initial position.\n");
-    printf("%.10f %.10f %.10f\n", Planewave.r0[0], Planewave.r0[1], Planewave.r0[2]);
 
     // waveform parameter(ガウス微分パルス)
     Planewave.ai = 4 / (1.27 / f0);

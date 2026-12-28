@@ -3,10 +3,15 @@
 
   python3 tools/check_mpi_ranks.py --bin bin/obpm_mpi [--work <作業ディレクトリ>]
 
+--ref-bin <obpm_mpi> を付けると、基準の 1 ランクだけを別の実行ファイルで計算する。
+tools/cuda_emu/run.py --mpi が、CUDA + MPI 版の模擬実行と CPU 版の比較に使う。
+
 比較するもの:
   - time_series_data.h5 の全データセット (相対差 1e-12 以下。集約の丸めだけを許す)
   - obpm.out の近傍界 E / H (float。ビット一致)。ランク 0 に集める経路 (comm_near3d) の確認
   - 正常終了 (ハングは時間切れとして検出する)
+あわせて平面波入射では、領域と物体を z に 0.5m 平行移動しても近傍界が変わらないことを確認する
+(入射パルスの出発点が領域の位置から決まっていないと、結果が座標原点の取り方に依存する)。
 """
 import argparse
 import os
@@ -21,6 +26,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 INPUT = os.path.join(os.path.dirname(HERE), "tests", "mpi_dipole.ofd")
 TOL = 1e-12
+TOL_REF = 1e-5   # --ref-bin : 別の実装との差。平面波の入射波などで float の丸めが異なる
 
 # (名前, 入力の置き換え, 分割)
 SPLITS = ["2 1 1", "4 1 1", "7 1 1", "1 2 1", "1 1 2", "2 2 2"]   # 4, 7 は不均等分割
@@ -32,6 +38,22 @@ CASES = [
     ("planewave", [("feed = Z 0 0 0 1 0 50", "planewave = 60 30 1")], ["3 1 1", "2 2 2"]),
     ("pbc", [("feed = Z 0 0 0 1 0 50", "planewave = 0 0 1"), ("abc = 0", "abc = 0\npbc = 1 1 0")], ["3 1 1", "2 2 2"]),
 ]
+
+
+SHIFT = "z + 0.5m"
+TOL_SHIFT = 1e-5    # 座標の値が変わるので float の丸めの分だけは許す
+
+
+def shift_z(text):
+    """zmesh / geometry / point の z 座標をすべて 0.5m ずらす"""
+    out = []
+    for line in text.split("\n"):
+        t = line.split()
+        z = {"zmesh": range(2, len(t), 2), "geometry": (8, 9), "point": (5,)}.get(t[0] if t else "", ())
+        for i in z:
+            t[i] = repr(float(t[i]) + 0.5)
+        out.append(" ".join(t))
+    return "\n".join(out)
 
 
 def load(d):
@@ -68,10 +90,20 @@ def compare(a, b):
     return worst
 
 
+def near_diff(a, b):
+    """近傍界の最大の相対差"""
+    if a.shape != b.shape:
+        return np.inf
+    d = np.abs(a.astype(float) - b).max() / np.abs(a).max()
+    return float(d) if d == d else np.inf
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="bin/obpm_mpi")
     ap.add_argument("--work", default="/tmp/mpi_ranks")
+    ap.add_argument("--ref-bin", help="基準 (1 ランク) を計算する実行ファイル (省略時は --bin と同じ)")
+    ap.add_argument("--opts", default="", help="--bin に追加で渡すオプション (例: --opts=-vector)")
     ap.add_argument("--timeout", type=int, default=60)
     args = ap.parse_args()
     exe, bad = os.path.abspath(args.bin), 0
@@ -80,19 +112,30 @@ def main():
         src = f.read()
 
     for name, repl, splits in CASES:
+        tol = TOL
+        if args.ref_bin:            # 分割の網羅は --bin だけの検証に任せる (2x2x2 で 3 方向とも通信する)
+            tol, splits = TOL_REF, ["3 1 1", "2 2 2"]
         text = src
         for old, new in repl:
             text, n = re.subn("(?m)^" + re.escape(old) + "$", new, text)
             assert n == 1, old
         ref = None
-        for sp in ["1 1 1"] + splits:
-            d = os.path.join(args.work, name + "_" + sp.replace(" ", "x"))
+        runs = [("1 1 1", exe)] + [(sp, exe) for sp in splits]
+        if name == "planewave" and not args.ref_bin:
+            runs.append((SHIFT, exe))
+        if args.ref_bin:
+            runs.insert(0, ("1 1 1", os.path.abspath(args.ref_bin)))
+        for irun, (sp, prog) in enumerate(runs):
+            d = os.path.join(args.work, name + "_" + ("ref" if irun == 0 else ("shift" if sp == SHIFT else sp.replace(" ", "x"))))
             shutil.rmtree(d, ignore_errors=True)
             os.makedirs(d)
             with open(os.path.join(d, "in.ofd"), "w", encoding="utf-8") as f:
-                f.write(text)
-            np_ = int(np.prod([int(v) for v in sp.split()]))
-            cmd = ["mpirun", "--oversubscribe", "-n", str(np_), exe, "-n", "1", "-p", *sp.split(), "in.ofd"]
+                f.write(shift_z(text) if sp == SHIFT else text)
+            split = "1 1 1" if sp == SHIFT else sp
+            np_ = int(np.prod([int(v) for v in split.split()]))
+            cmd = ["mpirun", "--oversubscribe", "-n", str(np_), prog, "-p", *split.split(), "in.ofd"]
+            if irun or not args.ref_bin:
+                cmd[-1:-1] = args.opts.split()
             try:
                 r = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True, timeout=args.timeout)
                 ok, why = r.returncode == 0 and "normal end" in r.stdout, (r.stdout + r.stderr)[-300:]
@@ -104,10 +147,14 @@ def main():
                     ref = cur
                     e = np.abs(cur[1]).max()
                     ok, why = bool(0 < e < np.inf), f"基準 (近傍界の最大 {e:.4g})"
+                elif sp == SHIFT:
+                    n = near_diff(ref[1], cur[1])
+                    ok, why = n <= TOL_SHIFT, f"平行移動による近傍界の差 {n:.1e}"
                 else:
                     w, k = compare(ref[0], cur[0])
-                    n = int((ref[1] != cur[1]).sum()) if ref[1].shape == cur[1].shape else -1
-                    ok, why = w <= TOL and n == 0, f"HDF5 最大差 {w:.1e} ({k}), obpm.out の近傍界の不一致 {n} 要素"
+                    n = near_diff(ref[1], cur[1])      # 同じ実装どうしならビット一致を求める
+                    ok = w <= tol and n <= (tol if args.ref_bin else 0)
+                    why = f"HDF5 最大差 {w:.1e} ({k}), obpm.out の近傍界の差 {n:.1e}"
             bad += not ok
             print(f"[{' OK ' if ok else 'FAIL'}] {name:16s} {sp}  {why}", flush=True)
             if ref is None:

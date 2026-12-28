@@ -239,6 +239,16 @@ int wabpm_find_modes(const wabpm_params *W, const cplx *n2,
 		// 導波条件を満たすモードのみ採用する
 		if (!converged || (v_prev <= v0)) break;
 
+		// 初期値が乱数なので符号は不定で、損失のある構造 (n2 が複素) では反復ごとに位相も回る。
+		// 重ね合わせ励振ではモード間の位相差がビームの形と寄る側を決めるので、最大振幅の点が
+		// 正の実数になるよう揃える (bpm/vmodes.cpp と同じ規則 : ほぼ最大の点のうち先頭を使う)
+		double amax = 0;
+		for (long i = 0; i < N; i++) amax = std::max(amax, std::abs(E[i]));
+		long im = 0;
+		while (std::abs(E[im]) < 0.9999 * amax) im++;
+		const cplx ph = std::conj(E[im]) / std::abs(E[im]);
+		for (long i = 0; i < N; i++) E[i] *= ph;
+
 		std::memcpy(&modes[(size_t)m * N], E, (size_t)N * sizeof(cplx));
 		neff[m] = std::sqrt(v_prev);
 		found++;

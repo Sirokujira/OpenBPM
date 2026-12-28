@@ -4,10 +4,87 @@ input_data.c
 input data
 */
 
+#include <stdarg.h>
+#include <float.h>
 #include "obpm.h"
 #include "obpm_prototype.h"
 
 #define MAXTOKEN 1000
+
+
+// 警告を画面に出し、ログ用にも残す (ログはまだ開いていない。main が InputWarn を書き出す)
+static void input_warning(const char *fmt, ...)
+{
+	char msg[512];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+	printf("*** warning : %s\n", msg);
+	const size_t len = strlen(InputWarn);
+	snprintf(InputWarn + len, sizeof(InputWarn) - len, "*** warning : %s\n", msg);
+}
+
+
+// 入力キーワードと値の型 (token[2] から順に d : 実数, i : 整数, s : 文字列)。
+// 型を書いていない後続の値は検査しない。mesh は個別に検査する
+static const struct { const char *key, *type; } Keyword[] = {
+	{"title", ""}, {"name", ""},
+	{"xmesh", ""}, {"ymesh", ""}, {"zmesh", ""},
+	{"material", ""}, {"geometry", "iidddddddd"},
+	{"feed", "sdddddd"}, {"planewave", "ddi"}, {"point", "sddds"}, {"load", "sdddsd"}, {"rfeed", "d"},
+	{"abc", "iidd"}, {"pbc", "iii"},
+	{"frequency", "ddi"}, {"frequency1", "ddi"}, {"frequency2", "ddi"},
+	{"solver", "iid"}, {"timestep", "d"}, {"pulsewidth", "d"}, {"plot3dgeom", "i"},
+	// BPM
+	{"beam", "ddd"}, {"refindex", "d"}, {"bend", "ddd"}, {"polarization", ""}, {"wideangle", ""},
+	{"evdamp", ""}, {"beamtilt", "dd"}, {"frames", "is"}, {"taper", "d"}, {"twist", "d"},
+	{"ripfile", ""}, {"pml", "dd"}, {"symmetry", ""}, {"modes", "is"}, {"launch", ""},
+	{"wlsweep", "i"}, {"tpa", "id"}, {"powersweep", "ddi"},
+	// 後処理用 (obpm_post が読む)
+	{"matchingloss", ""}, {"freqdiv", ""}, {"plotiter", ""}, {"plotfeed", ""}, {"plotpoint", ""},
+	{"plotsmith", ""}, {"plotzin", ""}, {"plotyin", ""}, {"plotref", ""}, {"plotspara", ""}, {"plotcoupling", ""},
+	{"plotfar0d", ""}, {"plotfar1d", ""}, {"plotfar2d", ""}, {"plotnear1d", ""}, {"plotnear2d", ""},
+	{"far1dcomponent", ""}, {"far1ddb", ""}, {"far1dnorm", ""}, {"far1dscale", ""}, {"far1dstyle", ""},
+	{"far2dcomponent", ""}, {"far2ddb", ""}, {"far2dobj", ""}, {"far2dscale", ""},
+	{"near1ddb", ""}, {"near1dnoinc", ""}, {"near1dscale", ""},
+	{"near2dcontour", ""}, {"near2ddb", ""}, {"near2ddim", ""}, {"near2dframe", ""}, {"near2dnoinc", ""},
+	{"near2dobj", ""}, {"near2dscale", ""}, {"near2dzoom", ""},
+	{"window2d", ""}, {"window2dwidth", ""}, {"window2dheight", ""}, {"window2dfont", ""},
+};
+
+
+// 数値として最後まで読めるか ("2um" や "1e2" (整数) を黙って読み違えないため)
+static int is_number(const char *s, char type)
+{
+	char *endp = NULL;
+	const double v = strtod(s, &endp);
+	if ((endp == s) || (*endp != '\0') || !(fabs(v) <= DBL_MAX)) return 0;
+	return (type != 'i') || ((double)atoi(s) == v);
+}
+
+
+// token[2] 以降の型を検査する。戻り値 : 0 = 正常, 1 = 不正な値, -1 = 知らないキーワード
+static int check_tokens(char *token[], int ntoken, const char *prog, int version)
+{
+	const char *type = NULL;
+	for (size_t n = 0; n < sizeof(Keyword) / sizeof(Keyword[0]); n++) {
+		if (!strcmp(token[0], Keyword[n].key)) type = Keyword[n].type;
+	}
+	if (type == NULL) return -1;
+	if (!strcmp(token[0], "material")) {
+		type = (!strcmp(prog, "OpenBPM") && (version < 22)) ? "dddd" : "idddd";
+	}
+	if (!strcmp(token[0], "xmesh") || !strcmp(token[0], "ymesh") || !strcmp(token[0], "zmesh")) {
+		for (int n = 2; n < ntoken; n++) {
+			if (!is_number(token[n], (n % 2) ? 'i' : 'd')) return 1;
+		}
+	}
+	for (int n = 2; (n < ntoken) && (type[n - 2] != '\0'); n++) {
+		if ((type[n - 2] != 's') && !is_number(token[n], type[n - 2])) return 1;
+	}
+	return 0;
+}
 
 
 int input_data(FILE *fp)
@@ -23,8 +100,8 @@ int input_data(FILE *fp)
 	double *xload = NULL, *yload = NULL, *zload = NULL, *pload = NULL;
 	char   *dload = NULL, *cload = NULL;
 	char   prog[BUFSIZ];
-	char   strline[BUFSIZ], strkey[BUFSIZ], strsave[BUFSIZ];
-	char   strprop[BUFSIZ];
+	char   strline[LINESIZE], strkey[LINESIZE], strsave[LINESIZE];
+	char   strprop[LINESIZE];
 	char   *token[MAXTOKEN];
 	const int array_inc = 10000;		// reduce malloc times
 	const char sep[] = " \t";			// separator
@@ -33,6 +110,8 @@ int input_data(FILE *fp)
 	const char errfmt3[] = "*** invalid %s data #%d\n";
 
 	// initialize
+
+	InputWarn[0] = '\0';
 
 	NMaterial = 2;  // air + PEC
 	Material = (material_t *)malloc(NMaterial * sizeof(material_t));
@@ -102,12 +181,28 @@ int input_data(FILE *fp)
 	NFreq1 =
 	NFreq2 = 0;
 
+	Freq1 = Freq2 = NULL;
+
 	Plot3dGeom = 0;
 
 	// read
 
 	nline = 0;
 	while (fgets(strline, sizeof(strline), fp) != NULL) {
+		// 長すぎる行 : 残りを別の行として読まないように止める (コメントなら読み飛ばす)
+		if ((strlen(strline) == sizeof(strline) - 1) && (strline[sizeof(strline) - 2] != '\n')) {
+			int c;
+			while (((c = fgetc(fp)) != EOF) && (c != '\n')) {}
+			if (strline[0] == '#') continue;
+			printf("*** too long line (> %d bytes) : \"%.40s...\"\n", LINESIZE - 2, strline);
+			return 1;
+		}
+
+		// BOM (UTF-8) を読み飛ばす
+		if ((nline == 0) && !strncmp(strline, "\xEF\xBB\xBF", 3)) {
+			memmove(strline, strline + 3, strlen(strline + 3) + 1);
+		}
+
 		// skip a empty line
 		if (strlen(strline) <= 1) continue;
 
@@ -134,11 +229,35 @@ int input_data(FILE *fp)
 		ntoken = tokenize(strline, sep, token, MAXTOKEN);
 		//for (int i = 0; i < ntoken; i++) printf("%d %s\n", i, token[i]);
 
+		if ((ntoken == 0) || (token[0][0] == '#')) continue;
+
 		// check number of data and "=" (exclude header)
-		if ((nline > 0) && ((ntoken < 3) || strcmp(token[1], "="))) continue;
+		if ((nline > 0) && ((ntoken < 3) || strcmp(token[1], "="))) {
+			if (strcmp(token[0], "title") && strcmp(token[0], "name")) {
+				input_warning("\"%.80s\" is ignored (expected \"<keyword> = <value>\" with spaces around \"=\").", strsave);
+			}
+			continue;
+		}
 
 		// keyword
 		strcpy(strkey, token[0]);
+
+		// 行末のコメント (# で始まる語以降) を除き、値の型を検査する
+		if ((nline > 0) && strcmp(strkey, "title") && strcmp(strkey, "name")) {
+			for (int n = 2; n < ntoken; n++) {
+				if (token[n][0] == '#') ntoken = n;
+			}
+			const int chk = check_tokens(token, ntoken, prog, version);
+			if (chk < 0) {
+				input_warning("unknown keyword \"%.40s\" is ignored.", strkey);
+				continue;
+			}
+			if ((chk > 0) || (ntoken < 3)) {
+				printf(errfmt2, strkey);
+				printf("*** line : %s\n", strsave);
+				return 1;
+			}
+		}
 
 		// input
 		if      (nline == 0) {
@@ -159,7 +278,7 @@ int input_data(FILE *fp)
 			nline++;
 		}
 		else if (!strcmp(strkey, "title")) {
-			strcpy(Title, strchr(strsave, '=') + 2);
+			snprintf(Title, sizeof(Title), "%s", strchr(strsave, '=') + 2);
 		}
 		else if (!strcmp(strkey, "xmesh")) {
 			if ((ntoken < 5) || (ntoken % 2 == 0)) {
@@ -167,6 +286,8 @@ int input_data(FILE *fp)
 				return 1;
 			}
 			nxr = (ntoken - 3) / 2;
+			free(xr);
+			free(dxr);
 			xr = (double *)malloc((nxr + 1) * sizeof(double));
 			dxr = (int *)malloc(nxr * sizeof(int));
 			sscanf(token[2], "%lf", &xr[0]);
@@ -181,6 +302,8 @@ int input_data(FILE *fp)
 				return 1;
 			}
 			nyr = (ntoken - 3) / 2;
+			free(yr);
+			free(dyr);
 			yr = (double *)malloc((nyr + 1) * sizeof(double));
 			dyr = (int *)malloc(nyr * sizeof(int));
 			sscanf(token[2], "%lf", &yr[0]);
@@ -195,6 +318,8 @@ int input_data(FILE *fp)
 				return 1;
 			}
 			nzr = (ntoken - 3) / 2;
+			free(zr);
+			free(dzr);
 			zr = (double *)malloc((nzr + 1) * sizeof(double));
 			dzr = (int *)malloc(nzr * sizeof(int));
 			sscanf(token[2], "%lf", &zr[0]);
@@ -245,6 +370,10 @@ int input_data(FILE *fp)
 				amur = 1;
 				msgm = 0;
 			}
+			else {
+				printf(errfmt3, strkey, (int)NMaterial - 1);
+				return 1;
+			}
 			if ((type == 1) && ((epsr <= 0) || (esgm < 0) || (amur <= 0) || (msgm < 0))) {
 				printf(errfmt3, strkey, (int)NMaterial - 1);
 				return 1;
@@ -273,6 +402,10 @@ int input_data(FILE *fp)
 			if (NGeometry % array_inc == 0) {
 				Geometry = (geometry_t *)realloc(Geometry, (NGeometry + array_inc) * sizeof(geometry_t));
 			}
+			if ((atoi(token[2]) < 0) || ((int)(id_t)atoi(token[2]) != atoi(token[2]))) {   // id_t の範囲外
+				printf(errfmt3, strkey, (int)NGeometry + 1);
+				return 1;
+			}
 			Geometry[NGeometry].m     = (id_t)atoi(token[2]);
 			Geometry[NGeometry].shape = atoi(token[3]);
 			switch (Geometry[NGeometry].shape) {
@@ -298,7 +431,7 @@ int input_data(FILE *fp)
 					ngeom = 0;
 					break;
 			}
-			if (ntoken < 4 + ngeom) {
+			if ((ngeom == 0) || (ntoken < 4 + ngeom)) {
 				printf(errfmt3, strkey, (int)NGeometry + 1);
 				return 1;
 			}
@@ -414,6 +547,10 @@ int input_data(FILE *fp)
 			}
 		}
 		else if (!strcmp(strkey, "frequency1")) {
+			if (ntoken < 5) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
 			if (ntoken > 4) {
 				double f0 = atof(token[2]);
 				double f1 = atof(token[3]);
@@ -424,6 +561,7 @@ int input_data(FILE *fp)
 				}
 				double df = (fdiv > 0) ? (f1 - f0) / fdiv : 0;
 				NFreq1 = fdiv + 1;
+				free(Freq1);
 				Freq1 = (double *)malloc(NFreq1 * sizeof(double));
 				for (int n = 0; n < NFreq1; n++) {
 					Freq1[n] = f0 + (n * df);
@@ -431,6 +569,10 @@ int input_data(FILE *fp)
 			}
 		}
 		else if (!strcmp(strkey, "frequency2")) {
+			if (ntoken < 5) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
 			if (ntoken > 4) {
 				double f0 = atof(token[2]);
 				double f1 = atof(token[3]);
@@ -441,6 +583,7 @@ int input_data(FILE *fp)
 				}
 				double df = (fdiv > 0) ? (f1 - f0) / fdiv : 0;
 				NFreq2 = fdiv + 1;
+				free(Freq2);
 				Freq2 = (double *)malloc(NFreq2 * sizeof(double));
 				for (int n = 0; n < NFreq2; n++) {
 					Freq2[n] = f0 + (n * df);
@@ -448,6 +591,10 @@ int input_data(FILE *fp)
 			}
 		}
 		else if (!strcmp(prog, "OpenTHFD") && !strcmp(strkey, "frequency")) {
+			if (ntoken < 5) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
 			if (ntoken > 4) {
 				double f0 = atof(token[2]);
 				double f1 = atof(token[3]);
@@ -458,7 +605,9 @@ int input_data(FILE *fp)
 				}
 				double df = (fdiv > 0) ? (f1 - f0) / fdiv : 0;
 				NFreq1 = NFreq2 = fdiv + 1;
+				free(Freq1);
 				Freq1 = (double *)malloc(NFreq1 * sizeof(double));
+				free(Freq2);
 				Freq2 = (double *)malloc(NFreq2 * sizeof(double));
 				for (int n = 0; n < NFreq1; n++) {
 					Freq1[n] = Freq2[n] = f0 + (n * df);
@@ -470,7 +619,7 @@ int input_data(FILE *fp)
 				Solver.maxiter = atoi(token[2]);
 				Solver.nout    = atoi(token[3]);
 				Solver.converg = atof(token[4]);
-				if (Solver.maxiter % Solver.nout != 0) {
+				if ((Solver.nout > 0) && (Solver.maxiter % Solver.nout != 0)) {
 					Solver.maxiter = (Solver.maxiter / Solver.nout + 1) * Solver.nout;
 				}
 			}
@@ -488,6 +637,10 @@ int input_data(FILE *fp)
 			// beam = <w0[m]> [<x0[m]> <y0[m]>]
 			BPM.w0 = atof(token[2]);
 			if (BPM.w0 <= 0) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			if (ntoken == 4) {   // y0 が無い
 				printf(errfmt2, strkey);
 				return 1;
 			}
@@ -570,6 +723,10 @@ int input_data(FILE *fp)
 			// (位相分布の表示用。記憶容量は 3 倍になる)
 			BPM.frames = atoi(token[2]);
 			BPM.framesComplex = ((ntoken > 3) && !strcmp(token[3], "complex")) ? 1 : 0;
+			if ((BPM.frames < 0) || ((ntoken > 3) && !BPM.framesComplex)) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
 		}
 		else if (!strcmp(strkey, "taper")) {
 			// taper = <ratio> : 出口での横方向スケール比 (入口 = 1)。
@@ -614,7 +771,8 @@ int input_data(FILE *fp)
 			const int t = ((ntoken > 3) && !strcmp(token[3], "anti")) ? 2 : 1;
 			if (strchr(token[2], 'x') != NULL) BPM.symx = t;
 			if (strchr(token[2], 'y') != NULL) BPM.symy = t;
-			if ((BPM.symx == 0) && (BPM.symy == 0)) {
+			if ((strspn(token[2], "xy") != strlen(token[2])) ||
+			    ((ntoken > 3) && strcmp(token[3], "sym") && strcmp(token[3], "anti"))) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
@@ -625,6 +783,10 @@ int input_data(FILE *fp)
 			// excite 指定で入射ビームを基本モードに置き換える (モード整合励振)
 			BPM.nmodes = atoi(token[2]);
 			BPM.modeExcite = ((ntoken > 3) && !strcmp(token[3], "excite")) ? 1 : 0;
+			if ((BPM.nmodes < 0) || ((ntoken > 3) && !BPM.modeExcite)) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
 		}
 		else if (!strcmp(strkey, "launch")) {
 			// launch = gauss | mode [<m>[:<coef>] ...] : 励振方法 (既定 gauss)
@@ -644,7 +806,15 @@ int input_data(FILE *fp)
 					double coef = 1;
 					if (sep != NULL) {
 						*sep = '\0';
+						if (!is_number(sep + 1, 'd')) {
+							printf(errfmt2, strkey);
+							return 1;
+						}
 						coef = atof(sep + 1);
+					}
+					if (!is_number(token[n], 'i')) {
+						printf(errfmt2, strkey);
+						return 1;
 					}
 					const int idx = atoi(token[n]);
 					if ((idx < 0) || (coef == 0)) {
@@ -688,7 +858,7 @@ int input_data(FILE *fp)
 			TpaB = (tpab_t *)realloc(TpaB, (NTpaB + 1) * sizeof(tpab_t));
 			TpaB[NTpaB].m    = (id_t)atoi(token[2]);
 			TpaB[NTpaB].beta = atof(token[3]);
-			if (TpaB[NTpaB].beta <= 0) {
+			if ((TpaB[NTpaB].beta <= 0) || (atoi(token[2]) < 0) || ((int)(id_t)atoi(token[2]) != atoi(token[2]))) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
@@ -829,9 +999,72 @@ int input_data(FILE *fp)
 
 	// node
 	setup_node(nxr, nyr, nzr, xr, yr, zr, dxr, dyr, dzr);
+	if (UniformMesh) {
+		setup_uniform_mesh();
+	}
 
 	// cell center
 	setup_center();
+
+	// BPM で使わない・解釈が変わる入力の確認 (UniformMesh = 1 は obpm / obpm_cuda)
+	if (UniformMesh) {
+		const double *freq = (NFreq2 > 0) ? Freq2 : Freq1;
+		const int nfreq = (NFreq2 > 0) ? NFreq2 : NFreq1;
+		for (int n = 0; n < (BPM.wlsweep ? nfreq : MIN(nfreq, 1)); n++) {
+			if (freq[n] <= 0) {
+				printf("*** invalid frequency data : %g [Hz]\n", freq[n]);
+				return 1;
+			}
+		}
+		if (nfreq == 0) {
+			input_warning("no frequency data. The wavelength is set to 1.55e-6 [m].");
+		}
+		else if (SPEED_OF_LIGHT / freq[0] > 10 * MAX(Xn[Nx] - Xn[0], Yn[Ny] - Yn[0])) {
+			input_warning("the wavelength %.3e [m] is much larger than the cross section. Is the frequency given in [Hz]?",
+			              SPEED_OF_LIGHT / freq[0]);
+		}
+		if ((NFeed > 0) && (Feed[0].volt == 0)) {
+			printf("*** invalid feed data : voltage is 0 (no input beam)\n");
+			return 1;
+		}
+		if (NFeed > 1) {
+			input_warning("only the first of %d feeds is used by the BPM solver.", NFeed);
+		}
+		if ((NFeed > 0) && (nearest(zfeed[0], 0, Nz, Zn) != 0)) {
+			input_warning("the z position of the feed is ignored. The beam is launched at the first z node.");
+		}
+		// ビーム中心 (beam の x0 y0、無ければ給電点) が計算領域の外
+		const double bx = BPM.center ? BPM.x0 : (NFeed > 0) ? xfeed[0] : Xn[0];
+		const double by = BPM.center ? BPM.y0 : (NFeed > 0) ? yfeed[0] : Yn[0];
+		const double beps = EPS * ((Xn[Nx] - Xn[0]) + (Yn[Ny] - Yn[0]));
+		if ((bx < Xn[0] - beps) || (bx > Xn[Nx] + beps) || (by < Yn[0] - beps) || (by > Yn[Ny] + beps)) {
+			input_warning("the beam center (%g, %g) is outside of the mesh.", bx, by);
+		}
+		// 鏡像面に対して対称にならない構造 (半領域では表せない)
+		if ((BPM.symx || BPM.symy) && (BPM.twist != 0)) {
+			input_warning("twist is not symmetric about the mirror plane. Use the full domain instead of 'symmetry'.");
+		}
+		if ((BPM.RoC > 0) && ((BPM.symx && (fabs(cos(BPM.bendDir * DTOR)) > 1e-6)) ||
+		                      (BPM.symy && (fabs(sin(BPM.bendDir * DTOR)) > 1e-6)))) {
+			input_warning("the bend direction is not parallel to the mirror plane. Use the full domain instead of 'symmetry'.");
+		}
+		if ((BPM.symx && (BPM.tiltx != 0)) || (BPM.symy && (BPM.tilty != 0))) {
+			input_warning("the tilted beam is not symmetric about the mirror plane (its mirror image is launched too)."
+			              " Use the full domain instead of 'symmetry'.");
+		}
+		int pec = 0;
+		for (int64_t n = 0; n < NGeometry; n++) {
+			if (Geometry[n].m == 1) pec = 1;
+		}
+		if (pec && (BPM.ripfile[0] == '\0')) {
+			input_warning("PEC geometry (material id = 1) is treated as vacuum by the BPM solver.");
+		}
+		for (int64_t m = 2; m < NMaterial; m++) {
+			if ((Material[m].amur != 1) || (Material[m].msgm != 0)) {
+				input_warning("magnetic parameters (amur, msgm) of material #%d are ignored by the BPM solver.", (int)m);
+			}
+		}
+	}
 
 	// feed
 	if (NFeed) {
@@ -840,6 +1073,10 @@ int input_data(FILE *fp)
 
 	// plane wave
 	if (IPlanewave) {
+		if (NFreq2 <= 0) {   // 波形の周波数に使う
+			printf("%s\n", "*** no frequency2 data (planewave)");
+			return 1;
+		}
 		setup_planewave();
 	}
 

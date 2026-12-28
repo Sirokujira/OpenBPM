@@ -1,0 +1,44 @@
+# OpenBPM sample : 不均一メッシュ (等間隔への置き直し)
+#
+# スラブ導波路 (コア n1 = 1.5 厚さ 3um / クラッド n2 = 1.45) を基本モードで励振し、
+# z = 20 - 30um の区間だけ断面全体に損失を与える。
+# x はコア付近だけ、z は損失区間だけ細かい不均一メッシュ。
+#
+# BPM は等間隔格子で解くので、同じ範囲・同じセル数の等間隔メッシュに置き直して計算する
+# (警告を表示する)。形状は実座標で判定されるため、コア幅も区間長も入力どおりになる。
+#
+# 期待される動作 (tests/check_nonuniform_mesh.py が検証する):
+#   1. 基本モードの neff が平板の分散方程式と一致する (TE0 : 1.489314、
+#      y 方向の閉じ込め (Dirichlet, Ly = 40um) の分を引いて 1.489188)
+#      コア幅が正しく解かれていないと 1.4948 になる
+#   2. 透過率が exp(-sigma*eta0*L/neff) と一致する (sigma = 1000 S/m, L = 10um : 0.0797)
+#      区間長が正しく解かれていないと L = 20um 相当の 0.0064 になる
+OpenBPM 2 2
+title = non-uniform mesh (BPM sample)
+
+xmesh = -10e-6 60 -3e-6 120 3e-6 60 10e-6
+ymesh = -20e-6 80 20e-6
+zmesh = 0 50 20e-6 100 30e-6
+
+# material = <type> <epsr> <esgm> <amur> <msgm>
+# 2 : コア, 3 : クラッド, 4 / 5 : 同じ屈折率で損失あり
+material = 1 2.25   0    1 0
+material = 1 2.1025 0    1 0
+material = 1 2.25   1000 1 0
+material = 1 2.1025 1000 1 0
+
+geometry = 3 1 -10e-6  10e-6  -20e-6 20e-6 0     20e-6
+geometry = 2 1 -1.5e-6 1.5e-6 -20e-6 20e-6 0     20e-6
+geometry = 5 1 -10e-6  10e-6  -20e-6 20e-6 20e-6 30e-6
+geometry = 4 1 -1.5e-6 1.5e-6 -20e-6 20e-6 20e-6 30e-6
+
+feed = Z 0 0 0 1 0 0
+launch = mode 0
+modes = 1
+refindex = 1.489
+
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+end

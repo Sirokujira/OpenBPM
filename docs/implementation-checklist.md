@@ -1415,3 +1415,130 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
     E / H は全条件で一致していた
   - 対応内容: 積を double で計算する (float 同士の積は double で厳密に表せるので、融合の有無に依らない)。許容値は変えていない
   - 検証: gcc 15.2 + `-march=x86-64-v3` で CI と同じ 2 件の不一致を再現し、修正後は 18 通りすべて一致 (HDF5 の相対差 1e-12 以下)
+
+# 第 34 回: CUDA + MPI 版 (FDTD) の模擬実行と CPU 版との差の解消
+
+- [x] **`obpm_cuda_mpi` は一度も実行検証されていなかった** ✅ 対応済み (GPU 実機での実行は未検証)
+  - 場所: `tools/cuda_emu/run.py --mpi` (新規オプション)、`tools/check_mpi_ranks.py --ref-bin`、CI の build-mpi
+  - 対応内容: .cu を CPU 上で模擬実行し、Mur / PML / 集中素子 + 分散媒質 / 平面波 / 周期境界を 1x1x1・3x1x1・2x2x2 分割で
+    `obpm_mpi` と比較する。以下の 3 件はこの検証とコードの確認で見つかった
+- [x] **`time_series_data.h5` に `P` と `Surface` が無かった** ✅ 対応済み : `mpi/solve.c` と同じ内容を出力する (`cuda_mpi/solve.cu`)
+- [x] **PML 使用時、近傍界 H の最外周 (計算領域の外側 1 セル) が 0 のままだった** ✅ 対応済み
+  - 場所: `cuda/dftNear3d.cu`。CPU 版 (`sol/dftNear3d.c`) と積算範囲が違っていた
+  - 影響: HDF5 と `obpm.out` の生データの最外周だけ。後処理 (`NodeH_c`) が読む範囲は元から正しい
+- [x] **HDF5 出力のたびに近傍界の配列 12 本を確保し直し、メモリが漏れていた** ✅ 対応済み : 確保を最初の 1 回だけにした
+  (`cuda/memallocfree3_gpu.cu`)。`H5Tclose` の漏れも `mpi/solve.c` とあわせて修正
+- 検証: 修正後は 15 通りすべて一致 (HDF5 の相対差 3.3e-6 以下 (float の丸め。平面波の S パラメータが最大)、近傍界は給電点励振で
+  完全一致、平面波で 2.3e-7)。`-vector` / `-cpu` でも一致。CUDA 12.0 でコンパイル確認
+- 補足: `cuda/solve.cu` の `P` に cHz と cEz の書き間違いがあり修正した。この `solve()` は `obpm_cuda` から呼ばれていない
+  (BPM の `solve_bpm()` だけを使う) ので、結果への影響は無かった
+
+# 第 35 回: 不均一メッシュで形状が歪む問題
+
+- [x] **不均一な `xmesh` / `ymesh` / `zmesh` を与えると、入力と違う形状を計算していた** ✅ 対応済み
+  - 場所: `sol/input2.c` (`setup_uniform_mesh`)、`sol/input_data.c`、`src/sol_Main.cpp`、`src/cuda_Main.cu`、
+    `sol/solve_bpm.cpp` / `cuda/solve_bpm.cu` (警告)
+  - 原因: 屈折率は不均一な実座標で配置し、伝搬とモード計算は平均セル幅の等間隔格子とみなしていた。
+    警告は「平均セル幅を使う」とだけ表示し、コア幅や z 方向の区間長が変わることは分からなかった
+  - 影響: コア付近を 2.3 倍細かくした厚さ 3um のスラブで neff = 1.494842 (解析解 1.489188)。後半だけ細かい zmesh では
+    損失区間が 2 倍の長さになり、透過率 0.0066 (解析解 0.0797)
+  - 対応内容: 入力の読み込み時に、同じ範囲・同じセル数の等間隔メッシュへ置き直す。形状・給電点・HDF5 の座標がすべて揃う。
+    等間隔の軸には触れない。MPI 版 (FDTD) は従来どおり不均一のまま使う
+  - 検証: `data/sample/nonuniform_mesh.ofd` と `tests/check_nonuniform_mesh.py` (ctest `nonuniform_mesh_check`) を追加。
+    neff = 1.489205 (差 1.7e-5)、透過率 0.0807 (ln T の差 0.5%)。等間隔の既存サンプル 32 本 (1,836 データセット) は HDF5 が
+    ビット一致。CUDA 版は模擬実行で CPU 版と一致 (1.5e-5)、CUDA 12.0 でコンパイル確認 (GPU 実機は未検証)
+
+# 第 36 回: `modes = 1 excite` で偏波角が無視される問題
+
+- [x] **`polarization = full <角度>` と `modes = 1 excite` を併用すると、常に x 偏波で励振していた** ✅ 対応済み
+  - 場所: `sol/solve_bpm.cpp`、`cuda/solve_bpm.cu` (モード解析と励振)
+  - 原因: 偏波角の合成には縮退した 2 本 (HE11 の x / y 偏波) が必要だが、1 本しか求めていなかった。警告も
+    「縮退していない」と表示し、円形コアでは誤りだった
+  - 対応内容: この組み合わせのときだけ内部で 2 本求めて合成する。ログと `/modes` は指定どおり 1 本のまま。
+    楕円コアなど本当に縮退していない構造では、従来どおり偏波角を無視して警告する
+  - 検証: `tests/check_excite_angle.py` (ctest `excite_angle_check`) を追加。偏波角 30 / 60 / 90 度で中心の電界の向きが
+    指定と一致 (0.0001 度以内、修正前は常に 0.01 度)、30 度と 60 度の界は対角線の鏡映で一致 (6.1e-6)。
+    既存サンプル 33 本 (1,895 データセット) は HDF5 がビット一致。CUDA 版は模擬実行で CPU 版と一致し、
+    CUDA 12.0 でコンパイル確認 (GPU 実機は未検証)
+
+# 第 37 回: 入力の書き間違い・分散性材料・対称境界・平面波
+
+- [x] **分散性材料 (`material = 2`) が BPM では einf だけの無損失材料になっていた** ✅ 対応済み
+  - 場所: `sol/setup.c` (`bpm_material_index`、CPU / CUDA 共用)、`sol/solve_bpm.cpp`、`cuda/solve_bpm.cu`
+  - 対応内容: `eps = einf + ae/(iω) + be/(ce + iω)` (FDTD 側の感受率の周波数応答) から複素屈折率を求める
+  - 検証: `data/sample/dispersive_drude.ofd` と `tests/check_dispersive.py` (ctest `dispersive_check`)。5 波長の透過率が
+    解析解と一致 (0.83830 / 0.83830)、スラブの neff 1.489208 / 厳密解 1.489188
+- [x] **`symmetry = <軸> anti` の近軸計算で、鏡像面が半セルずれていた** ✅ 対応済み
+  - 場所: `bpm/FDBPMpropagator.c` / `.cu`
+  - 原因: 移植元のカーネルはセル 0 自体を節 (E = 0) とみなす。このソルバーの格子は鏡像面がセル 0 の外側の面にあり、
+    モード計算と広角・ベクトルの経路はその前提だった。近軸の `anti` だけ境界条件が合っていなかった
+  - 影響: 全領域の計算との界の差が 11% (`tests/check_symmetry.py` の条件)。`sym` は元から正しい
+- [x] **`symmetry` と `taper` の併用で、縮小の中心が鏡像面になっていなかった** ✅ 対応済み
+  - 影響: 近軸で半セル、広角・ベクトルでは半領域の中央を中心に縮小していた (全領域との界の差 1.2% / 48%)。`bend` の原点も同じ
+- [x] **`tpa` の領域が `taper` / `twist` に追従していなかった** ✅ 対応済み : β も屈折率と同じ座標変換で参照する。
+  透過率 0.6520 → 0.6898 (解析解 0.6902)
+- [x] **広角・ベクトルの経路で、`/field/n_out_r` に `taper` / `twist` が反映されていなかった** ✅ 対応済み
+  - 以上 4 件の検証: `tests/check_symmetry.py` (ctest `symmetry_check`)。対称な構造の半領域の計算を全領域の解の対称成分・
+    反対称成分と比較し、近軸 3.4e-6 以下、広角 9.7e-7 以下で一致
+- [x] **MPI 版 (FDTD) の平面波で、入射パルスの出発点の z 座標が 0.5um に固定されていた** ✅ 対応済み
+  - 場所: `sol/input2.c` (`setup_planewave`)。初回コミットから残っていたデバッグ用の上書きと表示を削除した
+  - 影響: `planewave` を使う `obpm_mpi` / `obpm_cuda_mpi` のすべての計算。z = 0 が領域の中心でもパルスが途中から始まり、
+    領域と物体を z に 0.5m ずらすと散乱界が 0 や 18 倍になった。**平面波入射の結果は変わる**。BPM は無関係
+  - 検証: 0.5m の平行移動で近傍界が完全に一致 (`tools/check_mpi_ranks.py` に追加、修正前は差 1.2 で不合格)
+- [x] **入力ファイルの書き間違いを黙って読み違えていた** ✅ 対応済み
+  - 場所: `sol/input_data.c`、`src/*_Main.*`、`post/post_data.c`、`sol/setup.c` (`bpm_check_reference`)
+  - 対応内容: 未知のキーワード・` = ` の無い行・未知のオプションは警告、数値でない値・範囲外の番号・0 以下の周波数などは
+    エラーで終了。BOM と行末コメントを受け付ける。BPM では、対称境界と両立しない `twist` / `bend` / `beamtilt`、
+    格子が粗すぎる `beamtilt`、`refindex` 省略時に中心が金属の場合、PEC、範囲外のビーム中心なども警告する
+  - 検証: `tests/check_input.py` (ctest `input_check`)。既存の全サンプルで新しい警告・エラーは出ない
+- [x] **出力ファイルを書けなくても正常終了していた** ✅ 対応済み : HDF5 と `obpm.out` の作成・書き込みの失敗を
+  エラーで終了する。`ripfile` の値が不正 (0 以下・NaN) な場合も同じ
+- [x] **領域の端にある給電点・観測点で配列の範囲外を読んでいた** ✅ 対応済み : `sol/input2.c` (`dcenter`)。
+  対称境界のサンプル 2 本が該当 (BPM の結果への影響は無い)
+- 検証 (共通): 既存サンプル 33 本 (1,895 データセット) は HDF5 がビット一致、fiber は `obpm.out` と `bpm_ixz.csv` も md5 一致。
+  全 34 サンプルの obpm / obpm_post で ASan / UBSan の指摘 0 件 (z 方向は 12 ステップに短縮)。CUDA 版は模擬実行で CPU 版と一致
+  (BPM 29 条件、FDTD 15 条件)、CUDA 12.0 でコンパイル確認 (GPU 実機は未検証)
+- 補足: 模擬実行の比較 (`tools/cuda_emu/run.py`) に `spectrum.csv` / `activation_curve.csv` を加えた
+
+# 第 38 回: スカラーモードの位相
+
+- [x] **損失のある構造の重ね合わせ励振 (`launch = mode 0 1` など) で、モード間の位相差が任意の値になっていた** ✅ 対応済み
+  - 場所: `bpm/modes.cpp` (`wabpm_find_modes`、CPU / CUDA 共用)。`polarization = x | y | full` は `bpm/vmodes.cpp` で
+    符号を揃えているので影響なし
+  - 原因: 損失があると虚軸伝搬の反復ごとに位相が回り、乱数の初期値と反復回数で決まる位相が残っていた。
+    損失のない構造でも符号が初期値次第だった
+  - 影響: 重ね合わせた界の形。x と y を入れ替えた同じ構造で、ビームの重心が 0.41um 違った
+  - 対応内容: 最大振幅の点が正の実数になるように揃える (`vmodes.cpp` と同じ規則)
+  - 検証: 入れ替えた構造の重心の差は 5.9e-5 um。`tests/test_modes.cpp` に位相の検査を追加 (修正前は cos(位相) = -0.19 で不合格)。
+    既存サンプル 33 本 (1,895 データセット) のうち 5 本で、界またはモード全体の符号だけが反転し、強度と `/trace` はビット一致。
+    ctest 16/16、CUDA 版の模擬実行 29 条件が一致 (GPU 実機は未検証)
+- 点検: 伝搬 6 方式 × キーワード 11 種の組み合わせ (併用できない 1 組を除く 65 通り) を、x と y の入れ替え・左右の鏡映で比較した。
+  上の件以外に不一致は無い。鏡映は広角・ベクトルで完全に一致 (モード計算を使う場合は 3e-8 以下)、近軸で float の丸め (1.9e-6 以下)。
+  入れ替えの差は演算子の分離誤差 (`wideangle = 1` で約 1%、分離しない `wideangle = 2` で 1e-8) に収まる。
+  鏡映での重ね合わせ励振は、奇モードの符号の決め方が鏡映で変わるため対象外
+
+# 第 39 回: 対称境界の中心断面と MPI 版の Surface
+
+- [x] **`symmetry` 使用時、伝搬マップと既定の参照屈折率が構造の中心ではなく半領域の中央から取られていた** ✅ 対応済み (CPU / CUDA)
+  - 場所: `sol/solve_bpm.cpp`、`cuda/solve_bpm.cu` (`bpmCenter`)、`tools/plot_ixz.py` (座標軸)
+  - 影響: `/field/Ixz` (`symmetry = y`) と `/field/Iyz` (`symmetry = x`) が軸から外れた断面になっていた。`refindex` を
+    省略すると参照屈折率がクラッドの値になり、全領域の計算 (コアの値) と結果が変わった。`plot_ixz.py` は半領域も原点中心で描いていた
+  - 対応内容: 対称境界がある軸では鏡像面に接するセル 0 を使う (全領域のセル N/2 と同じ位置)。描画は `/metadata/Xn`・`Yn` の座標を使う
+  - 検証: `tests/check_symmetry.py` を `refindex` 省略にして n_0 の一致と断面の位置の検査を追加 (修正前は 16 件すべて不合格)
+- [x] **MPI 版 (FDTD) の HDF5 の `Surface` が常に 0、`/metadata/NSurface` も 0 だった** ✅ 対応済み (`obpm_mpi` / `obpm_cuda_mpi`)
+  - 場所: `mpi/outputSurface.c` (新規)、`mpi/solve.c`、`cuda_mpi/solve.cu`、`src/mpi_Main.c`、`src/cuda_mpi_Main.cu`
+  - 原因: 閉曲面の電磁界は時間ループの後に計算するのに、ループの中で書いていた。`obpm.out` の値は正しかった
+  - 対応内容: 計算後にランク 0 が `/metadata/NSurface`・`/metadata/Surface` と、新しい `/metadata/SurfaceField`
+    (NFreq2 x NSurface x 6、複素数) へ書く。**中身が 0 だけの `/data<番号>/Surface` は廃止した**。「並列化する」という TODO も、
+    値がランク 0 にしか無いので不要になった
+  - 検証: `tools/check_mpi_ranks.py` の全分割で一致。CUDA + MPI 版は模擬実行で `obpm_mpi` と一致 (GPU 実機は未検証)
+
+# 第 40 回: 長い入力行
+
+- [x] **512 バイトを超える `.ofd` の行が、Windows (MSVC) では途中で分割され、残りが別の行として読まれていた** ✅ 対応済み
+  - 場所: `include/obpm.h` (`LINESIZE`)、`sol/input_data.c`、`post/post_data.c`
+  - 原因: 行バッファが `BUFSIZ` だった (glibc は 8192、MSVC は 512)。第 37 回で追加した `input_check` が Windows の CI で検出した
+  - 対応内容: 全 OS で 16 KB に固定し、それを超える行はエラーで終了する (コメント行は読み飛ばす)
+- [x] **`ripfile` の CSV で 1 行が 64 KB を超えると、値が途中で割れて「値が多すぎる」エラーになっていた** ✅ 対応済み (CPU / CUDA)
+  - 対応内容: 行バッファを Nx に応じて確保する
+  - 検証: Nx = 9000 (1 行 117 KB) の CSV で、同じ値の HDF5 を与えた計算と結果が一致 (修正前はエラー)。`tests/check_input.py` に長い行を追加

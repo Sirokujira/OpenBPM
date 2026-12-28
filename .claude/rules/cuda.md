@@ -14,6 +14,8 @@ paths:
   BPM の CUDA 変更では加えて `python3 tools/cuda_emu/run.py` を実行する。.cu を CPU 上で模擬実行して
   CPU 版と数値を比較する (式・添字・転送の向き・ホストからのデバイスメモリ参照・未初期化の読み出しを
   検出できる。スレッド間の競合・実機の丸め・性能は分からない)。機能を足したら `CASES` にも足す。
+  FDTD 側 (`cuda/` の update/pml/dft など、`cuda_mpi/`) の変更では `run.py --mpi` を実行する
+  (`obpm_cuda_mpi` を模擬実行して `obpm_mpi` と比較する。要 `bin/obpm_mpi`)。
   (2026-08-21 に Windows + CUDA 13.1 + RTX 3060 で `obpm_cuda` の実行を確認。
   nvcc 13 は sm_60/70 を受けないので CMake は nvcc の版で既定 arch を切り替える。
   HDM (既定) では device メモリを host から読めない — OpenFDTD で HDF5

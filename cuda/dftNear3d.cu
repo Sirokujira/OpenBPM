@@ -1,5 +1,7 @@
 /*
 dftNear3d.cu (CUDA)
+
+積算範囲は sol/dftNear3d.c と同じにする (H は計算領域の外側 1 セルまで)
 */
 
 #include "obpm.h"
@@ -86,10 +88,10 @@ static void dft_near3dHx_gpu(
 	int imin, int imax, int jmin, int jmax, int kmin, int kmax,
 	int64_t adr0, int64_t ni, int64_t nj, int64_t nk, int64_t n0)
 {
-	const int i = imin - 0 + threadIdx.z + (blockIdx.z * blockDim.z);
+	const int i = imin - 1 + threadIdx.z + (blockIdx.z * blockDim.z);
 	const int j = jmin - 1 + threadIdx.y + (blockIdx.y * blockDim.y);
 	const int k = kmin - 1 + threadIdx.x + (blockIdx.x * blockDim.x);
-	if (i < imax + 1) {
+	if (i < imax + 2) {
 	if (j < jmax + 1) {
 	if (k < kmax + 1) {
 		const int64_t m = (ni * i) + (nj * j) + (nk * k) + n0;
@@ -109,10 +111,10 @@ static void dft_near3dHy_gpu(
 	int64_t adr0, int64_t ni, int64_t nj, int64_t nk, int64_t n0)
 {
 	const int i = imin - 1 + threadIdx.z + (blockIdx.z * blockDim.z);
-	const int j = jmin - 0 + threadIdx.y + (blockIdx.y * blockDim.y);
+	const int j = jmin - 1 + threadIdx.y + (blockIdx.y * blockDim.y);
 	const int k = kmin - 1 + threadIdx.x + (blockIdx.x * blockDim.x);
 	if (i < imax + 1) {
-	if (j < jmax + 1) {
+	if (j < jmax + 2) {
 	if (k < kmax + 1) {
 		const int64_t m = (ni * i) + (nj * j) + (nk * k) + n0;
 		const int64_t n = adr0 + m;
@@ -132,10 +134,10 @@ static void dft_near3dHz_gpu(
 {
 	const int i = imin - 1 + threadIdx.z + (blockIdx.z * blockDim.z);
 	const int j = jmin - 1 + threadIdx.y + (blockIdx.y * blockDim.y);
-	const int k = kmin - 0 + threadIdx.x + (blockIdx.x * blockDim.x);
+	const int k = kmin - 1 + threadIdx.x + (blockIdx.x * blockDim.x);
 	if (i < imax + 1) {
 	if (j < jmax + 1) {
-	if (k < kmax + 1) {
+	if (k < kmax + 2) {
 		const int64_t m = (ni * i) + (nj * j) + (nk * k) + n0;
 		const int64_t n = adr0 + m;
 		dftadd(&chz_r[n], &chz_i[n], hz[m], f_r, f_i);
@@ -209,7 +211,7 @@ static void dft_near3dHx_cpu(
 	int imin, int imax, int jmin, int jmax, int kmin, int kmax,
 	int64_t adr0, param_t *p)
 {
-	for (int i = imin - 0; i < imax + 1; i++) {
+	for (int i = imin - 1; i < imax + 2; i++) {
 	for (int j = jmin - 1; j < jmax + 1; j++) {
 	for (int k = kmin - 1; k < kmax + 1; k++) {
 		const int64_t m = LA(p, i, j, k);
@@ -229,7 +231,7 @@ static void dft_near3dHy_cpu(
 	int64_t adr0, param_t *p)
 {
 	for (int i = imin - 1; i < imax + 1; i++) {
-	for (int j = jmin - 0; j < jmax + 1; j++) {
+	for (int j = jmin - 1; j < jmax + 2; j++) {
 	for (int k = kmin - 1; k < kmax + 1; k++) {
 		const int64_t m = LA(p, i, j, k);
 		assert((m >= 0) && (m < NN));
@@ -249,7 +251,7 @@ static void dft_near3dHz_cpu(
 {
 	for (int i = imin - 1; i < imax + 1; i++) {
 	for (int j = jmin - 1; j < jmax + 1; j++) {
-	for (int k = kmin - 0; k < kmax + 1; k++) {
+	for (int k = kmin - 1; k < kmax + 2; k++) {
 		const int64_t m = LA(p, i, j, k);
 		assert((m >= 0) && (m < NN));
 		const int64_t n = adr0 + m;
@@ -299,21 +301,21 @@ void dftNear3d(int itime)
 			dim3 gridHx(
 				CEIL(kMax - kMin + 2, updateBlock.x),
 				CEIL(jMax - jMin + 2, updateBlock.y),
-				CEIL(iMax - iMin + 1, updateBlock.z));
+				CEIL(iMax - iMin + 3, updateBlock.z));
 			dft_near3dHx_gpu<<<gridHx, updateBlock>>>(
 				Hx, d_cHx_r, d_cHx_i, fh_r, fh_i, iMin, iMax, jMin, jMax, kMin, kMax, adr0, Ni, Nj, Nk, N0);
 
 			// Hy
 			dim3 gridHy(
 				CEIL(kMax - kMin + 2, updateBlock.x),
-				CEIL(jMax - jMin + 1, updateBlock.y),
+				CEIL(jMax - jMin + 3, updateBlock.y),
 				CEIL(iMax - iMin + 2, updateBlock.z));
 			dft_near3dHy_gpu<<<gridHy, updateBlock>>>(
 				Hy, d_cHy_r, d_cHy_i, fh_r, fh_i, iMin, iMax, jMin, jMax, kMin, kMax, adr0, Ni, Nj, Nk, N0);
 
 			// Hz
 			dim3 gridHz(
-				CEIL(kMax - kMin + 1, updateBlock.x),
+				CEIL(kMax - kMin + 3, updateBlock.x),
 				CEIL(jMax - jMin + 2, updateBlock.y),
 				CEIL(iMax - iMin + 2, updateBlock.z));
 			dft_near3dHz_gpu<<<gridHz, updateBlock>>>(

@@ -230,7 +230,8 @@ BPM を適用したサンプル (波長 1.55um):
 - 結果は `time_series_data.h5` (HDF5) に出力されます
   (`/field/Efinal_r`, `/field/Efinal_i` : 最終電界、`/field/n_out_r` : 屈折率分布、
   `/field/Ixz` : 伝搬マップ |E(x, y=Ny/2, z)|^2 (Nz x Nx)、
-  `/field/Iyz` : 伝搬マップ |E(x=Nx/2, y, z)|^2 (Nz x Ny)、
+  `/field/Iyz` : 伝搬マップ |E(x=Nx/2, y, z)|^2 (Nz x Ny)
+  (対称境界を使う軸では Nx/2, Ny/2 の代わりに鏡像面に接するセル 0)、
   `/metadata/lambda`, `/metadata/n_0`, `/metadata/beam_w0` : BPM パラメータ、
   `/metadata/mode_neff` : モード励振 (`launch = mode`) 時の実効屈折率
   (ガウシアン励振では 0))。
@@ -320,8 +321,8 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 | `symmetry` | `symmetry = <x\|y\|xy> [sym\|anti]` | 対称境界。指定軸のメッシュ始端を鏡像面とし計算領域を 1/2〜1/4 に削減 (既定 sym)。**メッシュ・出力とも半領域**になる。`polarization = full` では sym / anti は入射偏波の成分 (0 度なら Ex、90 度なら Ey) の対称性で、もう一方の成分は逆になる。省略時は対称境界なし |
 | `ripfile` | `ripfile = <path>` | 屈折率分布の直接入力 (geometry の代わりに使用)。`.csv` は 2D (Ny 行 x Nx 列の実数 n、z 不変)、`.h5`/`.hdf5` はデータセット `/rip/n` (2D: Ny x Nx / 3D: Nz x Ny x Nx)。寸法はメッシュと厳密一致。相対パスは入力 .ofd のディレクトリ基準でも解決。TPA の β は従来どおり geometry の材料 ID から決まる。省略時は geometry から構築 (従来動作) |
 | `pml` | `pml = <width[m]> [<R0>]` | 横方向境界の PML (複素座標伸長)。`width` = 層厚 [m] (4 辺の内側に確保)、`R0` = 目標往復振幅反射率 (既定 `1e-20`、かすめ入射 kx = k0·n0 基準で `sigma_max = -(m+1)ln(R0)/(2 k0 n0 W)`, m = 3)。指定時は従来の端部吸収体を無効化する。省略時は従来の吸収体 (後方互換) |
-| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析 (虚軸伝搬法)。導波条件 (n_clad < neff) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振)。曲げ (`bend`) は反映しない。`polarization = x \| y` では伝搬と同じ**半ベクトルのモード**を求める。`polarization = full` と併用すると**完全ベクトルのモード** (HE / EH / TE / TM) をブロック Davidson 法で求め、Ex を `/modes/mode<i>`、Ey を `/modes/mode<i>_y` に出力する。縮退した 2 偏波は x 偏波・y 偏波の順に揃え、`excite` では偏波角で合成する (完全ベクトルのモードは互いに厳密には直交しないため、`/trace/overlap` の和は 1 をわずかに超えることがある)。省略時は解析なし |
-| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを虚軸伝搬法 (`bpm/modes.cpp`) で求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化されるため係数は分岐比のみを決める。`polarization = full` では番号は**完全ベクトルのモード**の neff 降順 (`/modes/mode<i>` の i − 1。円形コアなら 0, 1 = HE11 の x / y 偏波、続いて TE01 など) で、偏波角が効くのは `mode 0` 単独のときだけ (それ以外で指定すると warning)。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
+| `modes` | `modes = <nModes> [excite]` | 入力断面のモード解析 (虚軸伝搬法)。導波条件 (n_clad < neff) を満たすモードを neff 降順に求め、`/modes/mode<i>` と `/modes/neff` に出力。`excite` 指定で入射ビームを基本モードに置き換え (モード整合励振)。曲げ (`bend`) は反映しない。`polarization = x \| y` では伝搬と同じ**半ベクトルのモード**を求める。`polarization = full` と併用すると**完全ベクトルのモード** (HE / EH / TE / TM) をブロック Davidson 法で求め、Ex を `/modes/mode<i>`、Ey を `/modes/mode<i>_y` に出力する。縮退した 2 偏波は x 偏波・y 偏波の順に揃え、`excite` では偏波角で合成する (`modes = 1` でも有効。楕円コアなど縮退の無い構造では偏波角を無視して警告する。完全ベクトルのモードは互いに厳密には直交しないため、`/trace/overlap` の和は 1 をわずかに超えることがある)。省略時は解析なし |
+| `launch` | `launch = <gauss\|mode [<m>[:<coef>] ...]>` | 励振方法。`mode` は先頭スライスの屈折率分布から導波モードを虚軸伝搬法 (`bpm/modes.cpp`) で求めて励振する (引数省略時は基本モード 0)。複数指定すると**重ね合わせ**、`<m>:<coef>` で係数を与える (省略時 1、最大 8 モード)。入力電力は係数に依らず `feed` 電圧^2 に正規化されるため係数は分岐比のみを決める。各モードの位相は、振幅が最大の点 (同じ高さの山が複数あるときは y、x の小さい側) が正の実数になるように揃える。`polarization = full` では番号は**完全ベクトルのモード**の neff 降順 (`/modes/mode<i>` の i − 1。円形コアなら 0, 1 = HE11 の x / y 偏波、続いて TE01 など) で、偏波角が効くのは `mode 0` 単独のときだけ (それ以外で指定すると warning)。モードが見つからない場合はガウシアンへフォールバック。省略時は `gauss` |
 | `wlsweep` | `wlsweep = <0\|1>` | 波長掃引。`frequency2` の全点を順に計算し、各波長の透過率を `spectrum.csv` (lambda_m, frequency_Hz, transmission) へ出力する。`/field` と HDF5 メタデータは**最終波長**の結果。省略時 (0) は先頭波長のみ = 従来動作。CUDA 版も対応 (実機未検証) |
 | `tpa` | `tpa = <material id> <beta[cm/GW]>` | 材料に二光子吸収 (TPA) 係数 beta を付与 (複数行可)。省略時は線形計算 |
 | `powersweep` | `powersweep = <Pmin[W]> <Pmax[W]> <npoints> [log\|lin]` | 入力パワー掃引 (既定 lin)。`activation_curve.csv` に P_out(P_in) を出力。省略時は従来の単発計算 |
@@ -331,7 +332,15 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
   `bend` との併用も可能です (等価屈折率法を屈折率分布に反映)。
 
 - `feed` の電圧はビーム振幅として使用されます。
-- メッシュは等間隔を推奨します (不均一の場合は平均セル幅で計算し警告を表示)。
+- 分散性材料 (`material = 2 <einf> <ae> <be> <ce>`) は、各波長で
+  `eps = einf + ae/(iω) + be/(ce + iω)` から複素屈折率を求めます (`wlsweep` でも波長ごと)。
+  例: `data/sample/dispersive_drude.ofd`
+- 入力ファイルの書き間違いは黙って無視しません。未知のキーワードと ` = ` の無い行は警告 (標準出力と `obpm.log`)、
+  数値でない値・範囲外の値は**エラーで終了**します。行の途中の `#` 以降はコメントです。
+- BPM は等間隔の格子で計算します。`xmesh` / `ymesh` / `zmesh` が不均一な場合は、**同じ範囲・同じセル数の
+  等間隔メッシュに置き直して**計算し、警告に実際のセル幅を表示します。形状は実座標で判定するので位置と寸法は
+  入力どおりですが、部分的に細かくした効果は得られません。必要な細かさになるようセル数を増やしてください。
+  HDF5 の座標 (`/metadata/Xn` など) も置き直した後の値です。`ripfile` の値は等間隔の格子に配置します。
 
 ### 対称境界 (計算領域の削減)
 
@@ -343,6 +352,8 @@ z によらずほぼ一定になり、テーパ/ツイスト/曲げではモー�
 - 鏡像面はセル中心の半セル手前 (= メッシュ始端) です。セル中心が始端から dx/2, 3dx/2, ...
   に並ぶため、半領域の格子は全領域の該当半分と厳密に一致します。
 - `sym` (既定) は対称、`anti` は反対称 (鏡像面で符号反転) です。
+- `taper` の縮小の中心と `bend` の座標原点は鏡像面になります。`twist`、鏡像面と平行でない `bend`、
+  鏡像面の法線方向の `beamtilt` は対称にならないので、警告を表示します (全領域で計算してください)。
 - CPU の近軸・拡張 (広角/半ベクトル) の両経路と CUDA 版に実装されています。
 - 検証: 一様媒質 (厳密に対称な構造) で半領域/1/4 領域の結果が全領域の該当部分と一致
   (近軸 2e-6 = float32 の丸め、拡張パスは倍精度で**厳密に 0**)。
@@ -487,7 +498,7 @@ PR (base = main)・手動実行 (workflow_dispatch)** です。
 | `build-macos` (AppleClang + Homebrew libomp/Eigen) | **PR 以外** (main push / タグ / 手動) | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-windows` (MSVC + Ninja + vcpkg) | すべて | CPU ビルド + `ctest` + スモーク + ONN 定量検証 |
 | `build-cuda` | すべて | CUDA Toolkit を導入し `obpm_cuda` のコンパイル・リンクを検証 (ランナーに GPU は無いため実行はしない) |
-| `build-mpi` | すべて | MPI + 並列 HDF5 を導入し全ターゲット (`obpm_post` / `obpm_mpi`) のビルドと、領域分割を変えた実行結果の一致を検証 |
+| `build-mpi` | すべて | MPI + 並列 HDF5 を導入し全ターゲット (`obpm_post` / `obpm_mpi`) のビルドと、領域分割を変えた実行結果の一致、CUDA + MPI 版の模擬実行と `obpm_mpi` の一致を検証 |
 
 - ONN 活性化関数の検証は各 OS とも `tests/check_activation.py` (解析解との
   相対 7% 比較) を使用します

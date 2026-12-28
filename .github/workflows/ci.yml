@@ -1058,3 +1058,7 @@ jobs:
         run: |
           python3 -m pip install --break-system-packages --upgrade h5py numpy
           python3 tools/check_mpi_ranks.py --bin bin/obpm_mpi --work /tmp/mpi_ranks
+
+      # CUDA + MPI 版 (obpm_cuda_mpi) を GPU 無しで模擬実行し、obpm_mpi と一致すること
+      - name: Emulate obpm_cuda_mpi on CPU (compare with obpm_mpi)
+        run: python3 tools/cuda_emu/run.py --mpi --obpm bin/obpm_mpi --work /tmp/cuda_emu_mpi

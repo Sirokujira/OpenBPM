@@ -86,6 +86,8 @@ static inline floatcomplex ayp_of(struct parameters *P, long iy) {
 
 void substep1a(struct parameters *P_global) {
   // Explicit part of substep 1 out of 2
+  // 反対称境界 (AntiSymmetry) の鏡像面は、対称境界と同じくセル 0 の外側の面 (ix = -1/2) に置く
+  // (E[-1] = -E[0])。上流はセル 0 自体を節 (E = 0) とするが、本ソルバーの格子はセル中心なので半セルずれる
   long ix,iy;
   struct parameters *P = P_global;
   bool xAntiSymm = P->xSymmetry == 2;
@@ -100,9 +102,11 @@ void substep1a(struct parameters *P_global) {
 
       P->E2[i] = P->E1[i];
       if(ix != 0                                 ) P->E2[i] += (P->E1[i-1]     - P->E1[i])*axm_of(P,ix);
-      if(ix != P->Nx-1 && (!yAntiSymm || ix != 0)) P->E2[i] += (P->E1[i+1]     - P->E1[i])*axp_of(P,ix);
+      if(ix == 0 && yAntiSymm                    ) P->E2[i] -= P->E1[i]*axm_of(P,ix)*2.0f;
+      if(ix != P->Nx-1                           ) P->E2[i] += (P->E1[i+1]     - P->E1[i])*axp_of(P,ix);
       if(iy != 0                                 ) P->E2[i] += (P->E1[i-P->Nx] - P->E1[i])*aym_of(P,iy)*2.0f;
-      if(iy != P->Ny-1 && (!xAntiSymm || iy != 0)) P->E2[i] += (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy)*2.0f;
+      if(iy == 0 && xAntiSymm                    ) P->E2[i] -= P->E1[i]*aym_of(P,iy)*4.0f;
+      if(iy != P->Ny-1                           ) P->E2[i] += (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy)*2.0f;
     }
   }
 }
@@ -124,20 +128,20 @@ void substep1b(struct parameters *P_global) {
     for(ix=0; ix<P->Nx; ix++) {
       long ib = ix + threadNum*P->Nx;
       // 対角 = 1 + (両隣の面係数の和)。PML 無効時は 1+2ax / 端は 1+ax で従来と一致
-      if     (ix == 0 && yAntiSymm) P->b[ib] = 1.0f;
+      if     (ix == 0 && yAntiSymm) P->b[ib] = 1.0f + axm_of(P,ix)*2.0f + axp_of(P,ix);
       else if(ix == 0             ) P->b[ib] = 1.0f + axp_of(P,ix);
       else if(ix < P->Nx-1        ) P->b[ib] = 1.0f + axm_of(P,ix) + axp_of(P,ix);
       else                          P->b[ib] = 1.0f + axm_of(P,ix);
 
       if(ix > 0) {
         floatcomplex w   = -axm_of(P,ix)/P->b[ib-1];
-        P->b[ib]        += w*(ix == 1 && yAntiSymm? 0: axp_of(P,ix-1));
+        P->b[ib]        += w*axp_of(P,ix-1);
         i                = ix + iy*P->Nx;
         P->E2[i]        -= w*P->E2[i-1];
       }
     }
 
-    for(ix=P->Nx-1; ix>=0 + yAntiSymm; ix--) {
+    for(ix=P->Nx-1; ix>=0; ix--) {
       long ib = ix + threadNum*P->Nx;
       i = ix + iy*P->Nx;
       P->E2[i] = (P->E2[i] + (ix == P->Nx-1? 0: axp_of(P,ix)*P->E2[i+1]))/P->b[ib];
@@ -158,7 +162,8 @@ void substep2a(struct parameters *P_global) {
       i = ix + iy*P->Nx;
 
       if(iy != 0                                 ) P->E2[i] -= (P->E1[i-P->Nx] - P->E1[i])*aym_of(P,iy);
-      if(iy != P->Ny-1 && (!xAntiSymm || iy != 0)) P->E2[i] -= (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy);
+      if(iy == 0 && xAntiSymm                    ) P->E2[i] += P->E1[i]*aym_of(P,iy)*2.0f;
+      if(iy != P->Ny-1                           ) P->E2[i] -= (P->E1[i+P->Nx] - P->E1[i])*ayp_of(P,iy);
     }
   }
 }
@@ -182,20 +187,20 @@ void substep2b(struct parameters *P_global) {
   for(ix=0; ix<P->Nx; ix++) {
     for(iy=0; iy<P->Ny; iy++) {
       long ib = iy + threadNum*P->Ny;
-      if     (iy == 0 && xAntiSymm) P->b[ib] = 1.0f;
+      if     (iy == 0 && xAntiSymm) P->b[ib] = 1.0f + aym_of(P,iy)*2.0f + ayp_of(P,iy);
       else if(iy == 0             ) P->b[ib] = 1.0f + ayp_of(P,iy);
       else if(iy < P->Ny-1        ) P->b[ib] = 1.0f + aym_of(P,iy) + ayp_of(P,iy);
       else                          P->b[ib] = 1.0f + aym_of(P,iy);
 
       if(iy > 0) {
         floatcomplex w   = -aym_of(P,iy)/P->b[ib-1];
-        P->b[ib]        += w*(iy == 1 && xAntiSymm? 0: ayp_of(P,iy-1));
+        P->b[ib]        += w*ayp_of(P,iy-1);
         i                = ix + iy*P->Nx;
         P->E2[i]        -= w*P->E2[i-P->Nx];
       }
     }
 
-    for(iy=P->Ny-1; iy>=0 + xAntiSymm; iy--) {
+    for(iy=P->Ny-1; iy>=0; iy--) {
       long ib = iy + threadNum*P->Ny;
       i = ix + iy*P->Nx;
       P->E2[i] = (P->E2[i] + (iy == P->Ny-1? 0: ayp_of(P,iy)*P->E2[i+P->Nx]))/P->b[ib];
@@ -234,6 +239,9 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   float fieldCorrection = sqrtf((float)P->precisePower/P->EfieldPower);
   float cosvalue = cosf(-P->twistPerStep*iz); // Minus is because we go from the rotated frame to the source frame
   float sinvalue = sinf(-P->twistPerStep*iz);
+  // 座標原点のセル番号 : 領域中心。対称境界がある軸では鏡像面 (セル 0 の外側の面)
+  const float ix0 = (P->ySymmetry == 0) ? (P->Nx - 1)/2.0f : -0.5f;
+  const float iy0 = (P->xSymmetry == 0) ? (P->Ny - 1)/2.0f : -0.5f;
   float scaling = 1/(1 - P->taperPerStep*iz); // Take reciprocal because we go from scaled frame to unscaled frame
   #ifdef _OPENMP // 2
   // 集約 (precisePowerDiffThread) に寄与するため schedule(static) にする
@@ -242,15 +250,15 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   #endif // 2
   for(long i=0;i<P->Nx*P->Ny;i++) {
     long ix = i%P->Nx;
-    float x = P->dx*(ix - (P->Nx-1)/2.0f*(P->ySymmetry == 0));
+    float x = P->dx*(ix - ix0);
     long iy = i/P->Nx;
-    float y = P->dy*(iy - (P->Ny-1)/2.0f*(P->xSymmetry == 0));
+    float y = P->dy*(iy - iy0);
     floatcomplex n = 0;
     if(P->taperPerStep || P->twistPerStep) { // Rotate, scale, interpolate. If we are tapering or twisting, we know that the RIP is 2D
       float x_src = scaling*(cosvalue*x - sinvalue*y);
       float y_src = scaling*(sinvalue*x + cosvalue*y);
-      float ix_src = MIN(MAX(0.0f,x_src/P->dx + (P->Nx - 1)/2.0f*(P->ySymmetry == 0)),(P->Nx - 1)*(1-FLT_EPSILON)); // Fractional index, coerced to be within the source window
-      float iy_src = MIN(MAX(0.0f,y_src/P->dy + (P->Ny - 1)/2.0f*(P->xSymmetry == 0)),(P->Ny - 1)*(1-FLT_EPSILON));
+      float ix_src = MIN(MAX(0.0f,x_src/P->dx + ix0),(P->Nx - 1)*(1-FLT_EPSILON)); // Fractional index, coerced to be within the source window
+      float iy_src = MIN(MAX(0.0f,y_src/P->dy + iy0),(P->Ny - 1)*(1-FLT_EPSILON));
       long ix_low = (long)FLOORF(ix_src);
       long iy_low = (long)FLOORF(iy_src);
       float ix_frac = ix_src - FLOORF(ix_src);

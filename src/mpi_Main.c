@@ -114,18 +114,23 @@ int main(int argc, char *argv[])
 	if (io) {
 		// calculation and output
 		outputChars(fp_log, 1);
+		ierr = outputSurface();
 
 		// output filenames
 		monitor3(fp_log, FN_log, fn_out);
 
 		// write obpm.out
-		if ((fp_out = fopen(fn_out, "wb")) == NULL) {
+		if (!ierr && ((fp_out = fopen(fn_out, "wb")) == NULL)) {
 			printf(errfmt, fn_out);
 			ierr = 1;
 		}
 		if (!ierr) {
 			writeout(fp_out);
-			fclose(fp_out);
+			const int werr = ferror(fp_out);
+			if ((fclose(fp_out) != 0) || werr) {   // ディスクの空き不足など
+				printf("*** file %s write error.\n", fn_out);
+				ierr = 1;
+			}
 		}
 	}
 	comm_check(ierr, 0, prompt);
@@ -196,7 +201,11 @@ static void args(int argc, char *argv[],
 			*prompt = 1;
 		}
 		else if (!strcmp(*argv, "-out")) {
-			argc--;
+			if (--argc == 0) {
+				if (commRank == 0) printf("%s\n", usage);
+				mpi_close();
+				exit(1);
+			}
 			strcpy(fn_out, *++argv);
 		}
 		else if (!strcmp(*argv, "--help")) {
@@ -212,6 +221,9 @@ static void args(int argc, char *argv[],
 			}
 			mpi_close();
 			exit(0);
+		}
+		else if ((*argv)[0] == '-') {
+			if (commRank == 0) printf("*** warning : unknown option %s is ignored.\n", *argv);
 		}
 		else {
 			strcpy(fn_in, *argv);

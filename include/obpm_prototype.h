@@ -45,6 +45,7 @@ extern int         nearest(double, int, int, const double *);
 extern void        NodeE_c(int, int, int, int, d_complex_t *, d_complex_t *, d_complex_t *);
 extern void        NodeH_c(int, int, int, int, d_complex_t *, d_complex_t *, d_complex_t *);
 extern void        outputChars(FILE *, int);   // 第2引数 : 遠方界用閉曲面を準備するか
+extern int         outputSurface(void);
 extern void        outputCoupling(FILE *);
 extern void        outputCross(FILE *);
 extern void        outputFar0d(void);
@@ -98,6 +99,9 @@ extern void        setupPmlHy(int);
 extern void        setupPmlHz(int);
 extern void        setupSize(int, int, int, int);
 extern void        setup_cells(int, int, int, int *, int *, int *);
+extern void        setup_uniform_mesh(void);
+extern void        bpm_material_index(int64_t, double, double *, double *);
+extern void        bpm_check_reference(FILE *, double, double, double);
 extern void        setup_center(void);
 extern void        setup_geomline3d(void);
 extern void        setup_farfield(void);

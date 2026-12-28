@@ -19,7 +19,7 @@ void solve(int io, double *tdft, FILE *fp)
     // 関数から?(fp の入替え?)
     hid_t file_id;
     // local
-    hid_t group_id, dataset_id, dataspace_id, memspace_id;
+    hid_t group_id, dataset_id, dataspace_id;
     herr_t status, ret;
 
     double fmax[] = {0, 0};
@@ -55,6 +55,10 @@ void solve(int io, double *tdft, FILE *fp)
     // HDF5ファイルの作成 (MPI対応)
     file_id = H5Fcreate(FILE_NAME, H5F_ACC_TRUNC, H5P_DEFAULT, plist_id);
     H5Pclose(plist_id);
+    if (file_id < 0) {
+        fprintf(stderr, "*** file %s open error.\n", FILE_NAME);
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
 
     /* ── 並列 HDF5 書き込み用のグローバル添字パラメータ ──────────────
        局所配列は袖 (halo/PML) を含む [iMin-l, iMax+l] を覆い、NA(i,j,k) で
@@ -397,6 +401,86 @@ void solve(int io, double *tdft, FILE *fp)
                 }
                 H5Dclose(dataset_id);
                 H5Sclose(dataspace_id);
+
+                // 複素数用のHDF5データ型を定義
+                // Pフィールドデータセットの作成と書き込み（仮の例）
+                hsize_t p_dims[4] = {1, NFreq2, g_NN, 3};
+                dataspace_id = H5Screate_simple(4, p_dims, NULL);
+                dataset_id = H5Dcreate(group_id, "P", H5T_NATIVE_DOUBLE, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+                /* 集団書き込み: 全 rank が同じ回数だけ H5Dwrite を呼ぶ。
+                   1 セルずつ独立書き込みしていた旧実装は、不均等分割だと
+                   rank ごとに呼び出し回数が変わり、HDF5 内部のメタデータ
+                   キャッシュ同期がずれて H5Fclose でハングした
+                   (実測: 均等分割の n=2,3,5,6 は通り n=4,7 でハング)。
+                   自 rank の担当セルは (i,j) ごとに k 方向が連続なので、
+                   その run を OR で足し合わせて 1 回で書く。 */
+                {
+                    const int64_t nsel = w_ncell * 3;
+                    double *buf = (double *)malloc((size_t)nsel * sizeof(double));
+                    hsize_t mdims[1] = {(hsize_t)nsel};
+                    hid_t mspace = H5Screate_simple(1, mdims, NULL);
+                    hid_t dxpl = H5Pcreate(H5P_DATASET_XFER);
+                    H5Pset_dxpl_mpio(dxpl, H5FD_MPIO_COLLECTIVE);
+
+                    for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+                        int64_t n0 = ifreq * NN;
+
+                        /* ファイル側の選択 (自 rank の担当セル)。
+                           y/z を分割していない (既定の x 方向のみ分割) 場合、
+                           担当セルは平坦添字上で単一の連続ブロックになるので
+                           1 個のハイパースラブで表せる。多数のブロックを OR で
+                           繋いだ不規則な選択にすると、HDF5 内部の集団 I/O 判定が
+                           rank ごとに分岐しうるため、可能な限り単純にする。 */
+                        H5Sselect_none(dataspace_id);
+                        if (w_full_jk) {
+                            const int64_t g_beg = ((int64_t)w_i0 * g_Ni) + ((int64_t)w_j0 * g_Nj)
+                                                + ((int64_t)w_k0 * g_Nk) + g_N0;
+                            hsize_t st[4] = {0, (hsize_t)ifreq, (hsize_t)g_beg, 0};
+                            hsize_t ct[4] = {1, 1, (hsize_t)(w_ni * g_Ni), 3};
+                            H5Sselect_hyperslab(dataspace_id, H5S_SELECT_SET, st, NULL, ct, NULL);
+                        } else {
+                        for (int gi = w_i0; gi <= w_i1; gi++) {
+                        for (int gj = w_j0; gj <= w_j1; gj++) {
+                            const int64_t g_run = ((int64_t)gi * g_Ni) + ((int64_t)gj * g_Nj)
+                                                + ((int64_t)w_k0 * g_Nk) + g_N0;
+                            hsize_t st[4] = {0, (hsize_t)ifreq, (hsize_t)g_run, 0};
+                            hsize_t ct[4] = {1, 1, (hsize_t)w_nk, 3};
+                            H5Sselect_hyperslab(dataspace_id, H5S_SELECT_OR, st, NULL, ct, NULL);
+                        }
+                        }
+                        }
+
+                        /* メモリ側は選択と同じ (i,j,k) 順に詰める */
+                        int64_t q = 0;
+                        for (int gi = w_i0; gi <= w_i1; gi++) {
+                        for (int gj = w_j0; gj <= w_j1; gj++) {
+                        for (int gk = w_k0; gk <= w_k1; gk++) {
+                            const int64_t nn = ((int64_t)gi * Ni) + ((int64_t)gj * Nj)
+                                             + ((int64_t)gk * Nk) + N0;
+                            /* 積は double で計算する (float 同士の積は double で厳密に表せる)。
+                               float のままだと FMA のある CPU で「どちらの積を融合するか」が
+                               ループの長さ (= 分割) で変わり、最終桁が分割に依存する。 */
+                            const double v[3] = {
+                            (double)cEx_r[n0 + nn] * cHy_r[n0 + nn] - (double)cEy_r[n0 + nn] * cHx_r[n0 + nn],
+                            (double)cEy_r[n0 + nn] * cHz_r[n0 + nn] - (double)cEz_r[n0 + nn] * cHy_r[n0 + nn],
+                            (double)cEz_r[n0 + nn] * cHx_r[n0 + nn] - (double)cEx_r[n0 + nn] * cHz_r[n0 + nn]
+                            };
+                            for (int c = 0; c < 3; c++) buf[q++] = v[c];
+                        }
+                        }
+                        }
+
+                        status = H5Dwrite(dataset_id, H5T_NATIVE_DOUBLE, mspace, dataspace_id, dxpl, buf);
+                        if (status < 0) {
+                            fprintf(stderr, "Error writing P data at itime=%d, ifreq=%d\n", itime, ifreq);
+                        }
+                    }
+                    H5Pclose(dxpl);
+                    H5Sclose(mspace);
+                    free(buf);
+                }
+                H5Dclose(dataset_id);
+                H5Sclose(dataspace_id);
                 // グループのクローズ
                 H5Gclose(group_id);
             }
@@ -434,13 +518,12 @@ void solve(int io, double *tdft, FILE *fp)
 
     /* 集団 H5Dcreate は全 rank でデータ空間の次元が一致していなければ
        ならない。Niter は rank 0 でしか加算されず (average の後段)、
-       NSurface も rank ごとに異なりうるため、そのままだと Eiter/Hiter 等の
+       そのままだと Eiter/Hiter 等の
        次元が食い違って集団呼び出しが噛み合わずハングする。
        メタデータを書く前に rank 0 の値へ揃えておく。 */
 #ifdef _MPI
     if (commSize > 1) {
         MPI_Bcast(&Niter,    1, MPI_INT, 0, MPI_COMM_WORLD);
-        MPI_Bcast(&NSurface, 1, MPI_INT, 0, MPI_COMM_WORLD);
         MPI_Bcast(&Ntime,    1, MPI_INT, 0, MPI_COMM_WORLD);
 
         /* 給電点・観測点の波形は、そのセルを担当する rank にしか溜まらない。
@@ -645,43 +728,7 @@ void solve(int io, double *tdft, FILE *fp)
             H5Sclose(dataspace_id);
         }
         
-        // Surfaceデータの書き込み
-        dataspace_id = H5Screate(H5S_SCALAR);
-        dataset_id = H5Dcreate(metadata_group_id, "NSurface", H5T_NATIVE_INT, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-        
-        // データ書き込み (MPI対応)
-        if (commRank == 0) {   /* 書き込みは rank 0 のみ */
-            plist_id = H5Pcreate(H5P_DATASET_XFER);
-            H5Pset_dxpl_mpio(plist_id, H5FD_MPIO_INDEPENDENT);  // または H5FD_MPIO_INDEPENDENT
-            status = H5Dwrite(dataset_id, H5T_NATIVE_INT, H5S_ALL, H5S_ALL, plist_id, &NSurface);
-            H5Pclose(plist_id);
-        }
-        H5Dclose(dataset_id);
-        H5Sclose(dataspace_id);
-
-	    hid_t memtype = H5Tcreate(H5T_COMPOUND, sizeof(surface_t));
-	    H5Tinsert(memtype, "nx", HOFFSET(surface_t, nx), H5T_NATIVE_DOUBLE);
-	    H5Tinsert(memtype, "ny", HOFFSET(surface_t, ny), H5T_NATIVE_DOUBLE);
-	    H5Tinsert(memtype, "nz", HOFFSET(surface_t, nz), H5T_NATIVE_DOUBLE);
-	    H5Tinsert(memtype, "x", HOFFSET(surface_t, x), H5T_NATIVE_DOUBLE);
-	    H5Tinsert(memtype, "y", HOFFSET(surface_t, y), H5T_NATIVE_DOUBLE);
-	    H5Tinsert(memtype, "z", HOFFSET(surface_t, z), H5T_NATIVE_DOUBLE);
-	    H5Tinsert(memtype, "ds", HOFFSET(surface_t, ds), H5T_NATIVE_DOUBLE);
-
-        hsize_t surface_dims[1] = {NSurface};
-        dataspace_id = H5Screate_simple(1, surface_dims, NULL);
-        dataset_id = H5Dcreate(metadata_group_id, "Surface", memtype, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-
-        // データ書き込み (MPI対応)
-        if (commRank == 0) {   /* 書き込みは rank 0 のみ */
-            plist_id = H5Pcreate(H5P_DATASET_XFER);
-            H5Pset_dxpl_mpio(plist_id, H5FD_MPIO_INDEPENDENT);  // または H5FD_MPIO_INDEPENDENT
-            status = H5Dwrite(dataset_id, memtype, H5S_ALL, H5S_ALL, plist_id, Surface);
-            H5Pclose(plist_id);
-        }
-        H5Dclose(dataset_id);
-        H5Sclose(dataspace_id);
-	    H5Tclose(memtype);
+        // Surface (遠方界用の閉曲面) は伝搬後に計算するので、outputSurface() が書く
 
         // メタデータグループのクローズ
         H5Gclose(metadata_group_id);
