@@ -1389,11 +1389,6 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
 
     P->EfieldPower = 0;
     P->precisePowerDiff = 0;
-    fprintf(stdout, "initfield\n");
-
-    // initial field
-    initfield();
-
     sprintf(str, "lambda : %.6e [m], n_0 : %.4f", lambda, P->n_0);
     if (io) fprintf(fp, "%s\n", str);
     fprintf(stdout, "%s\n", str);
@@ -2369,8 +2364,6 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     }
 
     // free
-    memfree2();
-
     // swapEPointers でポインタが入れ替わるため、重複を除外して解放する
     {
         floatcomplex *bufs[] = {E_in, E_buf, P->E1, P->E2, P->Efinal};

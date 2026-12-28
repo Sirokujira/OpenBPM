@@ -712,6 +712,12 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --post $<TARGET_FILE:obpm_post>
                          --workdir "${CMAKE_BINARY_DIR}/post_test")
+
+        # 使用メモリ : z の段数に比例する FDTD 用の 3 次元配列を確保しないこと
+        add_test(NAME memory_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_memory.py"
+                         $<TARGET_FILE:obpm>)
     endif()
 endif()
 

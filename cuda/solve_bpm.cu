@@ -1183,36 +1183,6 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	P->EfieldPower = 0;
 	P->precisePowerDiff = 0;
 
-	// 出力用ホスト配列の初期化 (BPM では FDTD の反復を行わないため明示的にゼロ化する)
-	memset(Eiter, 0, Iter_size);
-	memset(Hiter, 0, Iter_size);
-	Niter = 0;
-	if (NFeed > 0) {
-		memset(VFeed, 0, Feed_size);
-		memset(IFeed, 0, Feed_size);
-	}
-	if (NPoint > 0) {
-		memset(VPoint, 0, Point_size);
-	}
-	// CUDA 版ではホスト側の near3d 配列は memcopy3_gpu() 内で確保されるため、
-	// BPM (FDTD 反復なし) では writeout 用にゼロ配列をここで確保する
-	// (波長掃引では内容がゼロのまま変わらないので最初の波長でだけ確保する)
-	if ((iwl == 0) && (NN > 0) && (NFreq2 > 0)) {
-		const size_t num = (size_t)NFreq2 * NN;
-		cEx_r = (float *)calloc(num, sizeof(float));
-		cEx_i = (float *)calloc(num, sizeof(float));
-		cEy_r = (float *)calloc(num, sizeof(float));
-		cEy_i = (float *)calloc(num, sizeof(float));
-		cEz_r = (float *)calloc(num, sizeof(float));
-		cEz_i = (float *)calloc(num, sizeof(float));
-		cHx_r = (float *)calloc(num, sizeof(float));
-		cHx_i = (float *)calloc(num, sizeof(float));
-		cHy_r = (float *)calloc(num, sizeof(float));
-		cHy_i = (float *)calloc(num, sizeof(float));
-		cHz_r = (float *)calloc(num, sizeof(float));
-		cHz_i = (float *)calloc(num, sizeof(float));
-	}
-
 	sprintf(str, "lambda : %.6e [m], n_0 : %.4f", lambda, P->n_0);
 	if (io) fprintf(fp, "%s\n", str);
 	fprintf(stdout, "%s\n", str);
@@ -2331,8 +2301,4 @@ void solve_bpm(int io, double *tdft, FILE *fp)
 	}
 	free(wlLambda);
 	free(wlTrans);
-
-	// free (FDTD 用デバイスメモリ)
-	memfree2_gpu();
-	memfree3_gpu();
 }

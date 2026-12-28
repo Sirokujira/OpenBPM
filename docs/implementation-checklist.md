@@ -1572,3 +1572,24 @@ CPU/CUDA で参照フィールドが完全一致することを確認した。
 - 検証: `tests/check_post.py` (ctest `post_check`、修正前は不合格)。既存サンプル 33 本 (1,895 データセット) はビット一致、
   `bpm_ixz.csv` も一致。FDTD 量の図とログは修正前と一致 (HTML 内の `<` の表記だけが変わる)。全サンプルの後処理を
   ASan/UBSan 版で実行して検出なし。GPU 側の計算は変更していない
+
+# 第 42 回: BPM の使用メモリ
+
+- [x] **BPM が使わない FDTD 用の 3 次元配列を確保していた** ✅ 対応済み
+  - 場所: `src/sol_Main.cpp`、`src/cuda_Main.cu`、`sol/memallocfree1.c`、`cuda/solve_bpm.cu`
+  - 影響: 使用メモリが「断面 × z の段数」に比例し、近傍界の配列はさらに `frequency2` の点数にも比例した。
+    CUDA 版は同じ配列を GPU メモリにも確保していた。長い伝搬や波長掃引でメモリ不足になる
+  - 対応内容: `memalloc_bpm()` を追加し、係数表と時系列だけを確保する。`obpm.out` の近傍界は BPM では常に 0 なので、
+    配列を作らずに 0 を書く (`sol/writeout.c`、`sol/farfield.c`)。ログの `CPU / GPU Memory size` も BPM の見積もりに変えた
+  - 効果 (CPU 版、4 スレッド、`-no-fdtd-out`):
+
+    | 入力 | 修正前 | 修正後 |
+    |---|---|---|
+    | 200 x 200 x 1600 | 6,150 MB / 6.3 秒 | 18 MB / 3.2 秒 |
+    | 60 x 60 x 100、41 波長の掃引 | 806 MB / 4.6 秒 | 15 MB / 1.0 秒 |
+
+- [x] **ログの `Output filesize` が大きな格子で桁あふれする** ✅ 対応済み (`sol/monitor.c`、MPI 版と共通)
+- 検証: `tests/check_memory.py` (ctest `memory_check`、修正前は 913 MB で不合格、修正後 17 MB)。既存サンプル 33 本
+  (1,895 データセット) はビット一致。`obpm.out` は fiber・不均一メッシュ・TPA・41 波長の掃引・点観測 + `abc = 1`・平面波・
+  周期境界でバイト一致。ctest 18/18、`check_mpi_ranks.py`、CUDA の模擬実行 (BPM 29 条件、`--mpi`) は全件合格。
+  ASan/UBSan で検出なし。`obpm_cuda` は CUDA 12.0 でコンパイル確認。GPU 実機での実行と GPU メモリの測定は未検証

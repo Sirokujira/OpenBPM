@@ -32,6 +32,7 @@ extern int         ingeometry(double, double, double, int, double *, double);
 extern int         inout3(double, double, double [3][2], double);
 extern int         input_data(FILE *);
 extern void        memalloc1(void);
+extern void        memalloc_bpm(void);
 extern void        memalloc2(void);
 extern void        memalloc3(void);
 extern void        memfree1(void);

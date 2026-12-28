@@ -112,14 +112,13 @@ void alloc_farfield(void)
 	SurfaceHy = (d_complex_t **)malloc(size);
 	SurfaceHz = (d_complex_t **)malloc(size);
 
-	size = NSurface * sizeof(d_complex_t);
 	for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
-		SurfaceEx[ifreq] = (d_complex_t *)malloc(size);
-		SurfaceEy[ifreq] = (d_complex_t *)malloc(size);
-		SurfaceEz[ifreq] = (d_complex_t *)malloc(size);
-		SurfaceHx[ifreq] = (d_complex_t *)malloc(size);
-		SurfaceHy[ifreq] = (d_complex_t *)malloc(size);
-		SurfaceHz[ifreq] = (d_complex_t *)malloc(size);
+		SurfaceEx[ifreq] = (d_complex_t *)calloc(NSurface, sizeof(d_complex_t));
+		SurfaceEy[ifreq] = (d_complex_t *)calloc(NSurface, sizeof(d_complex_t));
+		SurfaceEz[ifreq] = (d_complex_t *)calloc(NSurface, sizeof(d_complex_t));
+		SurfaceHx[ifreq] = (d_complex_t *)calloc(NSurface, sizeof(d_complex_t));
+		SurfaceHy[ifreq] = (d_complex_t *)calloc(NSurface, sizeof(d_complex_t));
+		SurfaceHz[ifreq] = (d_complex_t *)calloc(NSurface, sizeof(d_complex_t));
 	}
 }
 
@@ -130,6 +129,9 @@ void setup_farfield(void)
 	d_complex_t cex[2][2], cey[2][2], cez[2][2];
 	d_complex_t chx[2][2], chy[2][2], chz[2][2];
 
+	// near3d が無い (BPM) ときは全点 0。Surface* は確保時の 0 のままにする
+	const int nfreq = (cEx_r != NULL) ? NFreq2 : 0;
+
 	// counter
 	int64_t n = 0;
 
@@ -138,7 +140,7 @@ void setup_farfield(void)
 		const int i = (side == 0) ? 0 : Nx;
 		for (int j = 0; j < Ny; j++) {
 		for (int k = 0; k < Nz; k++) {
-			for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+			for (int ifreq = 0; ifreq < nfreq; ifreq++) {
 				for (int jn = 0; jn < 2; jn++) {
 				for (int kn = 0; kn < 2; kn++) {
 					NodeE_c(ifreq, i, j + jn, k + kn, &cex[jn][kn], &cey[jn][kn], &cez[jn][kn]);
@@ -182,7 +184,7 @@ void setup_farfield(void)
 		const int j = (side == 0) ? 0 : Ny;
 		for (int k = 0; k < Nz; k++) {
 		for (int i = 0; i < Nx; i++) {
-			for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+			for (int ifreq = 0; ifreq < nfreq; ifreq++) {
 				for (int kn = 0; kn < 2; kn++) {
 				for (int in = 0; in < 2; in++) {
 					NodeE_c(ifreq, i + in, j, k + kn, &cex[kn][in], &cey[kn][in], &cez[kn][in]);
@@ -226,7 +228,7 @@ void setup_farfield(void)
 		const int k = (side == 0) ? 0 : Nz;
 		for (int i = 0; i < Nx; i++) {
 		for (int j = 0; j < Ny; j++) {
-			for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
+			for (int ifreq = 0; ifreq < nfreq; ifreq++) {
 				for (int in = 0; in < 2; in++) {
 				for (int jn = 0; jn < 2; jn++) {
 					NodeE_c(ifreq, i + in, j + jn, k, &cex[in][jn], &cey[in][jn], &cez[in][jn]);

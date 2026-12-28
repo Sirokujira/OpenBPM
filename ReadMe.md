@@ -31,6 +31,9 @@ FDBPM (Douglas-Gunn ADI 法) を移植しています。
 > - obpm.out (FDTD 形式、BPM ではほぼゼロの大容量バイナリ) が不要な場合は
 >   ソルバーに `-no-fdtd-out` を付けるとスキップできます
 >   (その場合 `obpm_post` は `time_series_data.h5` から BPM の結果だけを描画します)。
+>   ファイルの大きさは全セル数と `frequency2` の点数に比例します (100 万セル・1 点で約 50 MB)。
+>   長い伝搬や `wlsweep` では付けることを勧めます。計算結果は変わりません。
+> - BPM の使用メモリは断面の大きさと記録量 (`frames` など) で決まり、z の段数や波長数にはほとんど依りません。
 > - BPM ソルバーで無効な入力キーワード (`planewave`/`point`/`load`/`rfeed`/
 >   `abc = 1`/`pbc`) は実行時に warning を表示して無視します。
 >   波長掃引は `wlsweep = 1` で有効 (省略時は `frequency2` の先頭周波数のみ使用)。
@@ -183,6 +186,7 @@ ctest --test-dir build --output-on-failure
 | `symmetry_check` | 対称境界の半領域の計算が全領域と一致すること、TPA の領域がテーパに追従すること |
 | `input_check` | 入力の書き間違いがエラーか警告になること |
 | `post_check` | `obpm_post` の電力比・ページ・縦横比と、`obpm.out` が無い / 壊れている場合の扱い (`tests/check_post.py`) |
+| `memory_check` | 使用メモリが z の段数に比例して増えないこと (`tests/check_memory.py`) |
 
 ## 実行
 

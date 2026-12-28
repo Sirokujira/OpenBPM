@@ -19,7 +19,7 @@ OpenFDTD-X (GUI) から QProcess で起動される処理カーネルでもあ�
 # ビルドタイプ未指定時は Release (最適化あり) が既定。デバッグは -DCMAKE_BUILD_TYPE=Debug
 cmake -S . -B build -DWITH_CUDA=OFF -DWITH_MPI=OFF -DWITH_TESTS=ON
 cmake --build build -j
-ctest --test-dir build --output-on-failure   # 解析解との比較検証 (17本、要 h5py/numpy)
+ctest --test-dir build --output-on-failure   # 解析解との比較検証 (18本、要 h5py/numpy)
 ```
 
 ```sh
@@ -67,7 +67,7 @@ python3 tools/plot_ixz.py time_series_data.h5
 | `include/` | ヘッダ。グローバル状態は `obpm.h` (EXTERN パターン)、BPM API は `include/bpm/` |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
 | `mpi/`, `cuda_mpi/` | MPI 版 (FDTD のみ、BPM 未対応) |
-| `tests/` | ctest 17 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引 / 不均一メッシュ / 励振の偏波角 / 分散性材料 / 対称境界 / 入力の検査 / 後処理) |
+| `tests/` | ctest 18 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN 活性化 / モードビート / 波長掃引 / 不均一メッシュ / 励振の偏波角 / 分散性材料 / 対称境界 / 入力の検査 / 後処理 / 使用メモリ) |
 | `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証スクリプト (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`)・MPI の分割検証 (`check_mpi_ranks.py`) |
 | `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、`--mpi` で CUDA + MPI 版、Linux + gcc) |
 | `data/` | OpenFDTD 形式 (.ofd) のサンプル入力。理論値との比較ポイントをコメントに記載 |
@@ -128,6 +128,9 @@ python3 tools/plot_ixz.py time_series_data.h5
 - **`I` マクロ**: `bpm_prototype.h` が複素虚数単位 `I` を定義している。
   変数名に `I` を使わない。虚数単位をキャストで自作しない (過去に実数 1.0 に
   なる事故があった)。
+- **BPM は FDTD の 3 次元配列を持たない**: `obpm` / `obpm_cuda` は `memalloc_bpm()` だけを呼び、`Ex`・`iEx`・`cEx_r` などは
+  NULL のまま。near3d が NULL なら `setup_farfield()` と `writeout()` は全点 0 として扱う。BPM 側のコードからこれらの配列を
+  参照しないこと (z の段数 × 波長数に比例するメモリを確保し直すと `memory_check` が落ちる)。
 - **励振キーワードは 2 系統ある**: `launch = mode <m> [coef...]` (重ね合わせ可) と
   `modes = <n> [excite]` (解析 + 基本モード励振)。併用時は **launch を優先**し
   `excite` を無視する (警告を出す)。

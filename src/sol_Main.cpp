@@ -93,12 +93,9 @@ int main(int argc, char *argv[])
 
 	// setup
 	setupSize(1, 1, 1, 0);
-	setupABCsize();
-	memalloc1();
-	memalloc2();
-	memalloc3();
-	// BPM は FDTD の時間更新を行わないため、FDTD 専用のセットアップ
+	// BPM は FDTD の時間更新を行わないため、FDTD の 3 次元配列の確保と専用のセットアップ
 	// (Yee 格子の材料 ID / 分散テーブル / ABC 係数) は行わない
+	memalloc_bpm();
 	setup_bpm();
 
 	// monitor
