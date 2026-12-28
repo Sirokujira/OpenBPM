@@ -77,6 +77,8 @@ CASES = [
     ("dispersive_sweep", DR, (), (), 1e-4),
     ("paraxial_scalar", FB, (), (), 1e-4),
     ("paraxial_pml", FB, (), ("pml = 3e-6", "beamtilt = 40"), 1e-4),
+    ("paraxial_pml_anti", FB, ("xmesh", "beam"),
+     ("xmesh = 0 30 15e-6", "beam = 4e-6 5e-6 0", "symmetry = x anti", "pml = 3e-6"), 1e-4),
     ("paraxial_frames", FB, (), ("frames = 5 complex",), 1e-4),
     ("paraxial_tpa_sweep", FB, (), ("tpa = 3 1e4", "powersweep = 1 1000 3 log"), 1e-4),
     ("paraxial_modes_bend", FB, (), ("modes = 2 excite", "bend = 5e-3"), 1e-4),

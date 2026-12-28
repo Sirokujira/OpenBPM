@@ -100,6 +100,14 @@ struct parameters {
   floatcomplex *pmlxp;
   floatcomplex *pmlym;
   floatcomplex *pmlyp;
+  // PML 使用時の三重対角解法の係数 (倍精度、[実部, 虚部] の並び)。bpm_pml_pivots() で求める。
+  // PML 使用時は電力の補正 (fieldCorrection) ができず、毎ステップ同じ値の係数を単精度にすると、
+  // 丸めの誤差が同じ向きに溜まる (1 ステップあたり 1e-7 程度)
+  //   w[i] = -am[i]/b[i-1]、r[i] = 1/b[i] (b は消去後の対角)
+  double *pmlxw;
+  double *pmlxr;
+  double *pmlyw;
+  double *pmlyr;
   float rho_e;
   float RoC;
   float sinBendDirection;
@@ -109,6 +117,35 @@ struct parameters {
   double powerAfter;
   double EfieldPower;
 };
+
+// PML 使用時の三重対角解法の係数 w, r (各 2n 個)。a : ax / ay、gm, gp : 面ごとの係数倍率、
+// anti : 始端が反対称の鏡像面か。係数はカーネルの陽的な差分と同じ単精度の値から求める
+static inline void bpm_pml_pivots(floatcomplex a, const floatcomplex *gm, const floatcomplex *gp,
+                                  long n, int anti, double *w, double *r) {
+  double pr = 0, pi = 0;   // 1 つ前の ap
+  for(long i = 0; i < n; i++) {
+    const floatcomplex am = a*gm[i], ap = a*gp[i];
+    const double mr = CREALF(am), mi = CIMAGF(am);
+    const double qr = CREALF(ap), qi = CIMAGF(ap);
+    double br = 1, bi = 0;
+    if(i > 0)          { br += mr; bi += mi; }
+    else if(anti)      { br += 2*mr; bi += 2*mi; }
+    if(i < n-1)        { br += qr; bi += qi; }
+    w[2*i] = w[2*i+1] = 0;
+    if(i > 0) {
+      const double ur = r[2*i-2], ui = r[2*i-1];
+      w[2*i]   = -(mr*ur - mi*ui);
+      w[2*i+1] = -(mr*ui + mi*ur);
+      br += w[2*i]*pr - w[2*i+1]*pi;
+      bi += w[2*i]*pi + w[2*i+1]*pr;
+    }
+    const double den = br*br + bi*bi;
+    r[2*i]   =  br/den;
+    r[2*i+1] = -bi/den;
+    pr = qr;
+    pi = qi;
+  }
+}
 
 #ifdef __CUDACC__
 

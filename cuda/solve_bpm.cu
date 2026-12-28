@@ -709,6 +709,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	// 未指定なら全ポインタが NULL のままで、カーネルは従来の ax/ay を使う
 	const int usePml = (BPM.pmlw > 0);
 	P->pmlxm = P->pmlxp = P->pmlym = P->pmlyp = NULL;
+	P->pmlxw = P->pmlxr = P->pmlyw = P->pmlyr = NULL;
 	std::complex<double> *pmlgxm = NULL, *pmlgxp = NULL, *pmlgym = NULL, *pmlgyp = NULL;
 	if (usePml) {
 		const double m_grade = 3.0;
@@ -731,6 +732,10 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		P->pmlxp = (floatcomplex *)malloc((size_t)Nx * sizeof(floatcomplex));
 		P->pmlym = (floatcomplex *)malloc((size_t)Ny * sizeof(floatcomplex));
 		P->pmlyp = (floatcomplex *)malloc((size_t)Ny * sizeof(floatcomplex));
+		P->pmlxw = (double *)malloc((size_t)Nx * 2 * sizeof(double));
+		P->pmlxr = (double *)malloc((size_t)Nx * 2 * sizeof(double));
+		P->pmlyw = (double *)malloc((size_t)Ny * 2 * sizeof(double));
+		P->pmlyr = (double *)malloc((size_t)Ny * 2 * sizeof(double));
 		for (int ix = 0; ix < Nx; ix++) {
 			floatcomplex vm = {(float)pmlgxm[ix].real(), (float)pmlgxm[ix].imag()};
 			floatcomplex vp = {(float)pmlgxp[ix].real(), (float)pmlgxp[ix].imag()};
@@ -743,6 +748,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			P->pmlym[iy] = vm;
 			P->pmlyp[iy] = vp;
 		}
+		bpm_pml_pivots(P->ax, P->pmlxm, P->pmlxp, Nx, P->ySymmetry == 2, P->pmlxw, P->pmlxr);
+		bpm_pml_pivots(P->ay, P->pmlym, P->pmlyp, Ny, P->xSymmetry == 2, P->pmlyw, P->pmlyr);
 		const int ncx = (int)(BPM.pmlw / P->dx + 0.5);
 		const int ncy = (int)(BPM.pmlw / P->dy + 0.5);
 		sprintf(str, "pml : width = %.3e [m] (%d x %d cells), R0 = %.1e,"
@@ -2272,6 +2279,10 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	if (P->pmlxp != NULL) free(P->pmlxp);
 	if (P->pmlym != NULL) free(P->pmlym);
 	if (P->pmlyp != NULL) free(P->pmlyp);
+	free(P->pmlxw);
+	free(P->pmlxr);
+	free(P->pmlyw);
+	free(P->pmlyr);
 	if (pmlgxm != NULL) { delete[] pmlgxm; delete[] pmlgxp; delete[] pmlgym; delete[] pmlgyp; }
 	free(n_mat);
 	free(bpmNIn);

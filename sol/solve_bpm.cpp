@@ -688,6 +688,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     // (数値はビット一致)。係数は k0 に依存するため波長掃引では毎波長作り直す。
     const int usePml = (BPM.pmlw > 0);
     P->pmlxm = P->pmlxp = P->pmlym = P->pmlyp = NULL;
+    P->pmlxw = P->pmlxr = P->pmlyw = P->pmlyr = NULL;
     std::complex<double> *pmlgxm = NULL, *pmlgxp = NULL, *pmlgym = NULL, *pmlgyp = NULL;
     if (usePml) {
         pmlgxm = new std::complex<double>[Nx];
@@ -698,6 +699,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         P->pmlxp = (floatcomplex *)malloc((size_t)Nx * sizeof(floatcomplex));
         P->pmlym = (floatcomplex *)malloc((size_t)Ny * sizeof(floatcomplex));
         P->pmlyp = (floatcomplex *)malloc((size_t)Ny * sizeof(floatcomplex));
+        P->pmlxw = (double *)malloc((size_t)Nx * 2 * sizeof(double));
+        P->pmlxr = (double *)malloc((size_t)Nx * 2 * sizeof(double));
+        P->pmlyw = (double *)malloc((size_t)Ny * 2 * sizeof(double));
+        P->pmlyr = (double *)malloc((size_t)Ny * 2 * sizeof(double));
     }
 
     // 解放時の二重 free 防止用 (swapEPointers でポインタが入れ替わるため)
@@ -853,6 +858,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             P->pmlym[iy] = vm;
             P->pmlyp[iy] = vp;
         }
+        bpm_pml_pivots(P->ax, P->pmlxm, P->pmlxp, Nx, P->ySymmetry == 2, P->pmlxw, P->pmlxr);
+        bpm_pml_pivots(P->ay, P->pmlym, P->pmlyp, Ny, P->xSymmetry == 2, P->pmlyw, P->pmlyr);
         if (iwl == 0) {
             const int ncx = (int)(BPM.pmlw / P->dx + 0.5);
             const int ncy = (int)(BPM.pmlw / P->dy + 0.5);
@@ -2420,6 +2427,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     if (P->pmlxp != NULL) free(P->pmlxp);
     if (P->pmlym != NULL) free(P->pmlym);
     if (P->pmlyp != NULL) free(P->pmlyp);
+    free(P->pmlxw);
+    free(P->pmlxr);
+    free(P->pmlyw);
+    free(P->pmlyr);
     if (pmlgxm != NULL) { delete[] pmlgxm; delete[] pmlgxp; delete[] pmlgym; delete[] pmlgyp; }
     free(wlLambda);
     free(wlTrans);

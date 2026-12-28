@@ -79,6 +79,31 @@ static floatcomplex ayp_of(struct parameters *P, long iy) {
   return P->pmlyp? P->ay*P->pmlyp[iy]: P->ay;
 }
 
+// PML 使用時の三重対角解法。E : 行の先頭、s : 隣の要素までの間隔。係数は倍精度 (bpm_pml_pivots)
+__device__
+static void pml_solve(floatcomplex *E, long s, long n, floatcomplex a, const floatcomplex *gp,
+                      const double *w, const double *r) {
+  double er = 0, ei = 0;
+  for(long i = 0; i < n; i++) {
+    const double tr = CREALF(E[i*s]) - (w[2*i]*er - w[2*i+1]*ei);
+    const double ti = CIMAGF(E[i*s]) - (w[2*i]*ei + w[2*i+1]*er);
+    er = tr;
+    ei = ti;
+    E[i*s] = (float)er + (float)ei*I;
+  }
+  for(long i = n-1; i >= 0; i--) {
+    double tr = CREALF(E[i*s]), ti = CIMAGF(E[i*s]);
+    if(i < n-1) {
+      const floatcomplex ap = a*gp[i];
+      tr += CREALF(ap)*er - CIMAGF(ap)*ei;
+      ti += CREALF(ap)*ei + CIMAGF(ap)*er;
+    }
+    er = tr*r[2*i] - ti*r[2*i+1];
+    ei = tr*r[2*i+1] + ti*r[2*i];
+    E[i*s] = (float)er + (float)ei*I;
+  }
+}
+
 // #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 600
 // __device__ double atomicAdd(double* address, double val) {
 //   unsigned long long int* address_as_ull = (unsigned long long int*)address;
@@ -146,6 +171,10 @@ void substep1b(struct parameters *P_global) {
   __syncthreads(); // All threads in the block wait for the copy to have finished
   bool yAntiSymm = P->ySymmetry == 2;
   for(long iy=threadNum;iy<P->Ny;iy+=gridDim.x*blockDim.x*blockDim.y){
+    if(P->pmlxm) {
+      pml_solve(&P->Eyx[iy], P->Ny, P->Nx, P->ax, P->pmlxp, P->pmlxw, P->pmlxr);
+      continue;
+    }
     for(long ix=0; ix<P->Nx; ix++) {
       long i = iy + ix*P->Ny;
       if     (ix == 0 && yAntiSymm) P->b[i] = 1 + axm_of(P,ix)*2.0f + axp_of(P,ix);
@@ -216,6 +245,11 @@ void substep2b(struct parameters *P_global) {
   __syncthreads(); // All threads in the block wait for the copy to have finished
   bool xAntiSymm = P->xSymmetry == 2;
   for(long ix=threadNum;ix<P->Nx;ix+=gridDim.x*blockDim.x*blockDim.y) {
+    if(P->pmlxm) {
+      pml_solve(&P->E2[ix], P->Nx, P->Ny, P->ay, P->pmlyp, P->pmlyw, P->pmlyr);
+      for(long iy=P->Ny-1; iy>=0; iy--) EfieldPowerThread += normsqr(P->E2[ix + iy*P->Nx]);
+      continue;
+    }
     for(long iy=0; iy<P->Ny; iy++) {
       long i = ix + iy*P->Nx;
       if     (iy == 0 && xAntiSymm) P->b[i] = 1 + aym_of(P,iy)*2.0f + ayp_of(P,iy);
@@ -309,7 +343,16 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
     double mult = P->multiplier[i];
     powerBeforeThread += e2;
     powerAfterThread += ((loss != 0) || (mult != 1)) ? e2*mult*mult*exp(2.0*P->d*loss) : e2;
-    P->E2[i] *= fieldCorrection*a;
+    if(P->pmlxm) {
+      // PML 使用時は電力を補正しないので、毎ステップ同じ値の因子を倍精度で掛ける (丸めが溜まるのを防ぐ)
+      const double ph = P->d*((double)n_bend*n_bend - (double)ni*ni - (double)P->n_0*P->n_0)/(2.0*P->n_0);
+      const double am = mult*exp((double)P->d*loss);
+      const double c = am*cos(ph), s = am*sin(ph);
+      const double er = CREALF(P->E2[i]), ei = CIMAGF(P->E2[i]);
+      P->E2[i] = (float)(er*c - ei*s) + (float)(er*s + ei*c)*I;
+    } else {
+      P->E2[i] *= fieldCorrection*a;
+    }
   }
 
   atomicAdd(&P_global->powerBefore,powerBeforeThread);
@@ -437,6 +480,14 @@ void createDeviceStructs(struct parameters *P, struct parameters **P_devptr,
     gpuErrchk(cudaMemcpy(P_tempvar.pmlym,P->pmlym,P->Ny*sizeof(floatcomplex),cudaMemcpyHostToDevice));
     gpuErrchk(cudaMalloc(&P_tempvar.pmlyp,P->Ny*sizeof(floatcomplex)));
     gpuErrchk(cudaMemcpy(P_tempvar.pmlyp,P->pmlyp,P->Ny*sizeof(floatcomplex),cudaMemcpyHostToDevice));
+    gpuErrchk(cudaMalloc(&P_tempvar.pmlxw,P->Nx*2*sizeof(double)));
+    gpuErrchk(cudaMemcpy(P_tempvar.pmlxw,P->pmlxw,P->Nx*2*sizeof(double),cudaMemcpyHostToDevice));
+    gpuErrchk(cudaMalloc(&P_tempvar.pmlxr,P->Nx*2*sizeof(double)));
+    gpuErrchk(cudaMemcpy(P_tempvar.pmlxr,P->pmlxr,P->Nx*2*sizeof(double),cudaMemcpyHostToDevice));
+    gpuErrchk(cudaMalloc(&P_tempvar.pmlyw,P->Ny*2*sizeof(double)));
+    gpuErrchk(cudaMemcpy(P_tempvar.pmlyw,P->pmlyw,P->Ny*2*sizeof(double),cudaMemcpyHostToDevice));
+    gpuErrchk(cudaMalloc(&P_tempvar.pmlyr,P->Ny*2*sizeof(double)));
+    gpuErrchk(cudaMemcpy(P_tempvar.pmlyr,P->pmlyr,P->Ny*2*sizeof(double),cudaMemcpyHostToDevice));
   }
 
   gpuErrchk(cudaMalloc(P_devptr, sizeof(struct parameters)));
@@ -468,6 +519,10 @@ void retrieveAndFreeDeviceStructs(struct parameters *P, struct parameters *P_dev
     gpuErrchk(cudaFree(P_temp.pmlxp));
     gpuErrchk(cudaFree(P_temp.pmlym));
     gpuErrchk(cudaFree(P_temp.pmlyp));
+    gpuErrchk(cudaFree(P_temp.pmlxw));
+    gpuErrchk(cudaFree(P_temp.pmlxr));
+    gpuErrchk(cudaFree(P_temp.pmlyw));
+    gpuErrchk(cudaFree(P_temp.pmlyr));
   }
   gpuErrchk(cudaFree(P_dev));
 

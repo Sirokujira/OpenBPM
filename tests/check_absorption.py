@@ -9,6 +9,7 @@
   5. 屈折率差の大きいスラブの導波モード : 減衰が、同じ差分演算子 (複素 n^2) の固有値と一致する。
      近軸と広角 (wideangle = 2) の両方
   6. セル数の多い断面 : 界から求めた電力 (/trace/power) が保存する
+  7. pml と長い伝搬 : 導波モードの電力に単精度の丸めが溜まらない
 
 使い方:
   tests/check_absorption.py --bin <obpm> [--workdir DIR]
@@ -105,6 +106,10 @@ def main():
         "slab0": slab, "slab2": slab + "\nwideangle = 2",
         "large": "xmesh = -50e-6 700 50e-6\nymesh = -50e-6 700 50e-6\nzmesh = 0 3 3e-6\nbeam = 10e-6\nrefindex = 1.0",
     }
+    # 裾が pml に届かない強く閉じ込めたモード。壁に届く強度は exp(-2*γ*8um) = 1e-9 程度
+    jobs["pml"] = ("xmesh = -10e-6 80 10e-6\nymesh = -10e-6 80 10e-6\nzmesh = 0 3000 3000e-6\n"
+                   "material = 1 2.085136 0 1 0\nmaterial = 1 2.4025 0 1 0\ngeometry = 2 1 -1 1 -1 1 -1 1\n"
+                   "geometry = 3 1 -1e-6 1e-6 -1e-6 1e-6 -1 1\npml = 3e-6\nlaunch = mode 0\nrefindex = 1.49")
     with ThreadPoolExecutor(2) as ex:
         res = dict(zip(jobs, ex.map(lambda k: run(k, jobs[k]), jobs)))
     for k, r in res.items():
@@ -130,6 +135,11 @@ def main():
     for k, name in (("slab0", "近軸"), ("slab2", "広角")):
         check(f"スラブのモードの減衰 [1/m] ({name})", -math.log(max(res[k]["T"], 1e-300)) / (nz * dz), want, 5e-3)
     check("700 x 700 セル : 電力", res["large"]["T"], 1, 1e-6)
+
+    # 7. 入射直後の放射を除いて後半の 1500 ステップで比べる。残る放射の減衰が 3e-6 程度、
+    # 係数が単精度だと 1 ステップあたり 1.3e-7 ずつ増えて 2e-4 になる
+    t = res["pml"]["trace"]
+    check("pml、導波モードを 1500 ステップ : 電力", t[-1] / t[len(t) // 2], 1, 2e-5)
 
     print(f"{'FAILED' if not all(results) else 'PASSED'} : {results.count(False)} failure(s)")
     return 0 if all(results) else 1

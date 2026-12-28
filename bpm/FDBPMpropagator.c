@@ -73,6 +73,30 @@ static inline floatcomplex ayp_of(struct parameters *P, long iy) {
   return P->pmlyp? P->ay*P->pmlyp[iy]: P->ay;
 }
 
+// PML 使用時の三重対角解法。E : 行の先頭、s : 隣の要素までの間隔。係数は倍精度 (bpm_pml_pivots)
+static void pml_solve(floatcomplex *E, long s, long n, floatcomplex a, const floatcomplex *gp,
+                      const double *w, const double *r) {
+  double er = 0, ei = 0;
+  for(long i = 0; i < n; i++) {
+    const double tr = CREALF(E[i*s]) - (w[2*i]*er - w[2*i+1]*ei);
+    const double ti = CIMAGF(E[i*s]) - (w[2*i]*ei + w[2*i+1]*er);
+    er = tr;
+    ei = ti;
+    E[i*s] = (float)er + (float)ei*I;
+  }
+  for(long i = n-1; i >= 0; i--) {
+    double tr = CREALF(E[i*s]), ti = CIMAGF(E[i*s]);
+    if(i < n-1) {
+      const floatcomplex ap = a*gp[i];
+      tr += CREALF(ap)*er - CIMAGF(ap)*ei;
+      ti += CREALF(ap)*ei + CIMAGF(ap)*er;
+    }
+    er = tr*r[2*i] - ti*r[2*i+1];
+    ei = tr*r[2*i+1] + ti*r[2*i];
+    E[i*s] = (float)er + (float)ei*I;
+  }
+}
+
 // #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 600
 // __device__ double atomicAdd(double* address, double val) {
 //   unsigned long long int* address_as_ull = (unsigned long long int*)address;
@@ -125,6 +149,10 @@ void substep1b(struct parameters *P_global) {
   long threadNum = 0;
   #endif
   for(iy=0; iy<P->Ny; iy++) {
+    if(P->pmlxm) {
+      pml_solve(&P->E2[iy*P->Nx], 1, P->Nx, P->ax, P->pmlxp, P->pmlxw, P->pmlxr);
+      continue;
+    }
     // Thomson algorithm, sweeps up from 0 to Nx-1 and then down from Nx-1 to 0:
     // Algorithm is taken from https://en.wikipedia.org/wiki/Tridiagonal_matrix_algorithm
     for(ix=0; ix<P->Nx; ix++) {
@@ -187,6 +215,11 @@ void substep2b(struct parameters *P_global) {
   long threadNum = 0;
   #endif
   for(ix=0; ix<P->Nx; ix++) {
+    if(P->pmlxm) {
+      pml_solve(&P->E2[ix], P->Nx, P->Ny, P->ay, P->pmlyp, P->pmlyw, P->pmlyr);
+      for(iy=P->Ny-1; iy>=0; iy--) EfieldPowerThread += normsqr(P->E2[ix + iy*P->Nx]);
+      continue;
+    }
     for(iy=0; iy<P->Ny; iy++) {
       long ib = iy + threadNum*P->Ny;
       if     (iy == 0 && xAntiSymm) P->b[ib] = 1.0f + aym_of(P,iy)*2.0f + ayp_of(P,iy);
@@ -298,7 +331,16 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
     double mult = P->multiplier[i];
     powerBeforeThread += e2;
     powerAfterThread += ((loss != 0) || (mult != 1)) ? e2*mult*mult*exp(2.0*P->d*loss) : e2;
-    P->E2[i] *= fieldCorrection*a;
+    if(P->pmlxm) {
+      // PML 使用時は電力を補正しないので、毎ステップ同じ値の因子を倍精度で掛ける (丸めが溜まるのを防ぐ)
+      const double ph = P->d*((double)n_bend*n_bend - (double)ni*ni - (double)P->n_0*P->n_0)/(2.0*P->n_0);
+      const double am = mult*exp((double)P->d*loss);
+      const double c = am*cos(ph), s = am*sin(ph);
+      const double er = CREALF(P->E2[i]), ei = CIMAGF(P->E2[i]);
+      P->E2[i] = (float)(er*c - ei*s) + (float)(er*s + ei*c)*I;
+    } else {
+      P->E2[i] *= fieldCorrection*a;
+    }
   }
 
   // 集約は「スレッド番号順」に行う (決定性の確保)。
