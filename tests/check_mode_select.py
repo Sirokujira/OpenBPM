@@ -11,7 +11,9 @@
   4. 基板の屈折率より neff が低い状態を導波モードとして返さない
   5. 複素の固有値が導波域に現れても、その下の導波モードを取りこぼさない
   6. 縮退した LP11 の向きが x 軸に揃う
-  7. 離れた 2 コアの基本モードは左右の電力が等しい (偶モードだけが励振される)
+  7. 近接した固有値が多いコアの列でも最上位のモードを見落とさない。階段状の角の見かけの状態を返さない
+  8. 傾いた細線では、励振した界の実際の角度を知らせる。混成したモードを 2 つ混ぜない
+  9. 離れた 2 コアの基本モードは左右の電力が等しい (偶モードだけが励振される)
 
 使い方:
   tests/check_mode_select.py --bin <obpm> [--workdir DIR]
@@ -139,6 +141,15 @@ def main():
                        "polarization = full 90\nsymmetry = x\nmodes = 3 excite", 2.2, x0=0),
         "one30": case(2e-6, 64, 1.2e-6, 48, AIR, [(1, -1, 1, -1, -0.125e-6, SIO2), (1, -0.34375e-6, 0.34375e-6, -0.125e-6, 0.125e-6, SI)],
                       "polarization = full 30\nlaunch = mode 0\nmodes = 1", 2.2),
+        # 反対称の面 : LP11 に当たる目標が TE01 (TM01) と HE21 に半分ずつ分かれる。混ぜずに neff が最大のものを使う
+        **{k: case(2e-6, 40, 4e-6, 40, 1.0, [(13, -0.8e-6, 0.8e-6, -0.8e-6, 0.8e-6, 2.0852)],
+                   f"polarization = full\nsymmetry = x {a}\nsymmetry = y {b}\nlaunch = mode 0\nmodes = 2", 1.2, x0=0)
+           .replace("ymesh = -2e-06 40 2e-06", "ymesh = 0 40 2e-6") for k, a, b in (("te01", "sym", "anti"), ("tm01", "anti", "sym"))},
+        # 幅の広い Si : y 偏波の基本モードは上から 36 番目
+        "wide90": case(14e-6, 80, 0.9e-6, 30, SIO2, [(1, -6.5e-6, 6.5e-6, -0.11e-6, 0.11e-6, SI)], "polarization = full 90\nlaunch = mode 0", 2.0),
+        "excite_cut": case(1.6e-6, 64, 1.2e-6, 48, SIO2, [(1, -225e-9, 225e-9, -50e-9, 50e-9, SI)],
+                           "polarization = full 90\nmodes = 1 excite", 1.6),
+        "pml": case(14e-6, 28, 14e-6, 28, 2.0851, [(13, -4.1e-6, 4.1e-6, -4.1e-6, 4.1e-6, 2.1005)], "launch = mode 0\npml = 2e-6", 1.45),
         "cut90": case(1.6e-6, 64, 1.2e-6, 48, SIO2, [(1, -225e-9, 225e-9, -50e-9, 50e-9, SI)],
                       "polarization = full 90\nlaunch = mode 0", 2.2),
         "pair90": pair(24e-6, "polarization = full 90\nmodes = 4 excite"), "pair45": pair(24e-6, "polarization = full 45\nmodes = 1 excite"),
@@ -146,6 +157,28 @@ def main():
         "slab": case(3e-6, 60, 1e-6, 10, SIO2, [(1, -0.25e-6, 0.25e-6, -1, 1, 12.0)], "launch = mode 0", 2.5),
         "few": case(24e-6, 48, 24e-6, 48, SIO2, [(13, -4e-6, 4e-6, -4e-6, 4e-6, 2.1025)], "launch = mode 0 9", 1.446),
     }
+    # モードの neff が近接した多数のコア : 環状の 8 本と 5 x 5 の列
+    ring8 = [(round(22.7e-6 * math.cos(k * math.pi / 4), 9), round(22.7e-6 * math.sin(k * math.pi / 4), 9)) for k in range(8)]
+    jobs["ring8"] = case(58e-6, 58, 58e-6, 58, SIO2, [(13, x - 2.2e-6, x + 2.2e-6, y - 2.2e-6, y + 2.2e-6, 2.105136) for x, y in ring8],
+                         "polarization = full\nmodes = 1", 1.445, 2, 1e-6)
+    grid = (-13.75e-6, -6.75e-6, 0.25e-6, 7.25e-6, 14.25e-6)
+    jobs["array25"] = case(37e-6, 74, 37e-6, 74, SIO2,
+                           [(1, x - 1.75e-6, x + 0.75e-6, y - 1.75e-6, y + 0.75e-6, 2.285136 + 0.0013 * ((5 * j + i) % 3))
+                            for j, y in enumerate(grid) for i, x in enumerate(grid)], "modes = 3", 1.446, 2, 1e-6)
+    # ごく小さい格子 : 初めの数回で全ての本数が収束する
+    jobs["small"] = case(0.54e-6, 8, 0.6e-6, 9, SIO2, [(1, -0.14e-6, 0.14e-6, -0.14e-6, 0.14e-6, SI)], "modes = 1", 2.0)
+    # 空気中の Si の円柱 : 階段状の角に、neff が Si の屈折率を超える見かけの状態が現れる
+    jobs["rod"] = case(1e-6, 50, 1e-6, 50, AIR, [(13, -0.25e-6, 0.25e-6, -0.25e-6, 0.25e-6, SI)], "polarization = full\nmodes = 1", 2.6)
+    # 45 度・30 度に傾いた細線 (2 つの三角形)。導波する偏波は 1 つだけ
+    for k, L, ang, w, h, a in (("tilt45", 4.8e-6, 45, 1e-6, 0.15e-6, 45), ("tilt30", 4e-6, 30, 0.9e-6, 0.15e-6, 0)):
+        c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        p = [(x * w / 2 * c - y * h / 2 * s, x * w / 2 * s + y * h / 2 * c) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        geo = "".join(f"geometry = 3 33 -1 1 {p[i][0]} {p[j][0]} {p[l][0]} {p[i][1]} {p[j][1]} {p[l][1]}\n" for i, j, l in ((0, 1, 2), (0, 2, 3)))
+        for ex, e in (("", "launch = mode 0\nmodes = 1\n"), ("_exc", "modes = 1 excite\n")):
+            jobs[k + ex] = case(L, 80, L, 80, 2.085, [], f"material = 1 4 0 1 0\n{geo}{e}polarization = full {a}", 1.5)
+    # 基板付きの Si 細線 : y 偏波のモードが高次モードと混成する。混ぜるとうなりが出る
+    jobs["hybrid90"] = case(2e-6, 80, 1.4e-6, 56, 2.6, [(1, -1, 1, -1, -0.1e-6, SIO2), (1, -0.325e-6, 0.325e-6, -0.1e-6, 0.1e-6, SI)],
+                            "polarization = full 90\nlaunch = mode 0\nmodes = 3", 1.8)
     # 38, 42, 60 : 以前のモードソルバでは y 偏波になっていた格子
     for n in (38, 42, 48, 60):
         jobs[f"circle{n}"] = smf(n, 9e-6, 9e-6, 13, SIO2, 2.1025, "polarization = full\nmodes = 1 excite")
@@ -238,6 +271,34 @@ def main():
         check(f"離れた 2 コアの基本モード ({name}) : 左右の電力比", abs(r - 1) < 1e-3, f"{r:.5f}")
 
     check("領域の端に届くモードの警告", "the launched mode reaches the edge" in res["slab"]["out"])
+    check("pml に届くモードの警告", "the launched mode reaches the pml" in res["pml"]["out"])
+    for k, name in (("te01", "TE01"), ("tm01", "TM01")):
+        eta = res[k]["eta"]
+        check(f"反対称の面 : {name} だけを励振", eta[0] > 0.999 and eta[1] < 1e-3, f"重なり {eta[0]:.6f}, {eta[1]:.6f}")
+    # 期待値は、同じ差分式を疎行列に組んで直接解いた固有値
+    r = res["wide90"]
+    m = re.search(r"full-vector fundamental mode, neff = (\S+)", r["out"])
+    ne = float(m.group(1).rstrip(",")) if m else 0
+    check("幅の広い Si、角度 90 : y 偏波の基本モード", r["ey"] > 0.99 and abs(ne - 2.228091) < 2e-6 and "warning" not in r["out"], f"Ey {r['ey']:.4f}、neff {ne}")
+    check("y 偏波がカットオフの excite : モード 1 を使うと警告", "Mode 1 is launched instead" in res["excite_cut"]["out"])
+    # 期待値は、同じ差分式を疎行列に組んで直接解いた固有値
+    for k, name, want in (("ring8", "環状の 8 コア", 1.445062), ("array25", "5 x 5 のコアの列", 0), ("rod", "空気中の Si の円柱", 2.742210), ("small", "8 x 9 セル", 0)):
+        got = res[k]["neff"]
+        if not want:
+            d = 0.5e-6 if k == "array25" else None
+            want = exact(res[k]["n"].astype(float) ** 2, d or 0.54e-6 / 8, d or 0.6e-6 / 9, SIO2)[0]
+        check(f"{name} : neff", got and abs(got[0] - want) < 2e-6, f"{got[:1]} (直接解いた値 {want:.6f})")
+    check("空気中の Si の円柱 : 見かけの状態の数を表示", "spurious state(s)" in res["rod"]["out"])
+    for ex in ("", "_exc"):
+        r = res["tilt45" + ex]
+        check(f"45 度に傾いた細線、角度 45 {ex}", abs(r["ang"] - 45) < 1 and "warning" not in r["out"], f"{r['ang']:.2f} 度")
+        r = res["tilt30" + ex]
+        m = re.search(r"The launched mode is polarized at (\S+) \[deg\]", r["out"])
+        check(f"30 度に傾いた細線、角度 0 {ex} : 実際の角度を警告", m and abs(float(m.group(1)) - r["ang"]) < 0.2 and abs(r["ang"] - 30) < 2,
+              f"{r['ang']:.2f} 度")
+    r = res["hybrid90"]
+    check("高次モードと混成した細線、角度 90 : 1 つのモードだけを励振", "beat length" not in r["out"] and "fundamental mode, neff" in r["out"] and r["ey"] > 0.5,
+          f"Ey {r['ey']:.4f}")
     check("見つからないモードの番号を表示", re.search(r"launch = mode 9: mode not found \(1 guided", res["few"]["out"]))
 
     print(f"{'FAILED' if not all(results) else 'PASSED'} : {results.count(False)} failure(s)")

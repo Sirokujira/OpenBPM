@@ -13,8 +13,8 @@ paths:
   (`check_close` / `check_true` + 終了コード) の既存パターンを踏襲する。
 - テストは必ず**解析解**または**厳密な数学的性質** (エネルギー保存・直交性・
   スカラー帰着) と比較する。実装同士の比較だけのテストは回帰検知にしかならない。
-- 依存は最小に保つ: `test_wabpm` / `test_modes` は OpenMP のみ、
-  `test_allset` のみ Eigen 可。HDF5 に依存するテストは作らない (e2e は CI スモークで行う)。
+- 依存は最小に保つ: `test_wabpm` / `test_fdbpm` などは OpenMP のみ。
+  モードソルバ (`bpm/vmodes.cpp`) を使う `test_modes` / `test_fullvec` / `test_allset` は Eigen 可。HDF5 に依存するテストは作らない (e2e は CI スモークで行う)。
 - 許容誤差は物理的根拠を持って設定する (離散化誤差の見積りをコメントに書く)。
   マージンを不必要に広げない。
 - 追加したテストは `CMakeLists.txt` の `WITH_TESTS` ブロックに登録し、

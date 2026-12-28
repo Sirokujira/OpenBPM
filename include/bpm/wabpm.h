@@ -85,6 +85,7 @@ static inline int wabpm_is_degenerate(double neff1, double neff2)
 typedef struct {
 	int unconverged;     // 導波条件を満たすが収束しなかったモードの数 (0 なら、足りない分はカットオフ)
 	int complex_pairs;   // 導波域に現れた複素共役の固有値の組の数 (導波モードではないので返さない)
+	int unphysical;      // neff が大きすぎて導波モードではあり得ない固有値の数 (返さない)
 } wabpm_mode_info;
 // 偏波角で選んだ完全ベクトルの基本モード
 typedef struct {
@@ -94,6 +95,8 @@ typedef struct {
 	double eyfrac;       // 界の Ey の電力比
 	int missing;         // 基本モードが見つからない偏波 (1 = x, 2 = y の和)
 	int unconverged;     // 収束しなかったモードの数 (0 なら、見つからない偏波はカットオフか高次モードとの混成)
+	double angle;        // 励振した界の偏波角 [度]。指定とほぼ同じ (差 5 度以内) なら指定の値
+	int tilted;          // 指定した角度のモードが無く、angle に傾いたモードを使った
 } wabpm_fv_mode;
 // 完全ベクトルの基本モード (bpm/vmodes.cpp)。angle : 偏波角 [rad] (0 = x 偏波)。
 //   x 偏波と y 偏波の基本モードを cos, sin で合成する。片方しか見つからなければ、見つかった方だけを使う
@@ -104,6 +107,8 @@ int wabpm_fv_find_mode(const wabpm_params *W, const std::complex<double> *n2, do
                        wabpm_fv_mode *info = NULL, int K0 = 0, int nf0 = 0,
                        const std::complex<double> *md0 = NULL, const double *ne0 = NULL);
 int wabpm_fv_describe(const wabpm_fv_mode *m, double k0, char *str);
+double wabpm_fv_angle(const std::complex<double> *Ex, const std::complex<double> *Ey, long N);   // 偏波角 [度] (0 〜 180)
+int wabpm_fv_warning(const wabpm_fv_mode *m, double angle, char *str);   // angle [度]。str は 256 文字以上
 // 完全ベクトルの導波モードを neff の降順に nModes 個まで求める (bpm/vmodes.cpp)。
 //   modes : nModes * 2 * (Nx*Ny) [出力, 各モード Ex, Ey の順。|Ex|^2 + |Ey|^2 の和で正規化]
 //   tol   : 残差 |P x - mu x| / k0^2 のしきい値 (neff^2 の単位)

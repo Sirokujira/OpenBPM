@@ -85,7 +85,12 @@ def main():
             print(f"{'OK ' if err <= tol else 'NG '} {name}: -n 1 と -n 3 の差 {err:.1e} (許容 {tol:.0e})")
 
             for n in (1, 3) if sys.platform.startswith("linux") else ():
-                got = max_threads(exe, d, n)
+                # 1 ms おきの標本なので、CPU が混んでいると短い実行では取りこぼす。足りなければ測り直す
+                got = 0
+                for _ in range(5):
+                    got = max(got, max_threads(exe, d, n))
+                    if got >= n:
+                        break
                 ok &= got == n
                 print(f"{'OK ' if got == n else 'NG '} {name}: -n {n} のスレッド数 {got}")
 

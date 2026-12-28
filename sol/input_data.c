@@ -693,7 +693,7 @@ int input_data(FILE *fp)
 				if (ntoken > 3) {
 					char *endp = NULL;
 					BPM.polAngle = strtod(token[3], &endp);
-					if ((endp == token[3]) || (*endp != '\0')) {
+					if ((endp == token[3]) || (*endp != '\0') || !(fabs(BPM.polAngle) <= 360)) {   // nan / inf も弾く
 						printf(errfmt2, strkey);
 						return 1;
 					}

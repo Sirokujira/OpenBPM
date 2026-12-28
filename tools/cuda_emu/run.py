@@ -76,6 +76,12 @@ CASES = [
      ("geometry = 3 1 -0.6e-6 0.6e-6 -0.3e-6 0.3e-6 0 20e-6", "polarization = full 45"), 1e-6),
     ("fullvec_tall_excite", FV, ("launch", "geometry = 3"),
      ("geometry = 3 1 -0.3e-6 0.3e-6 -0.6e-6 0.6e-6 0 20e-6", "modes = 1 excite"), 1e-6),
+    # y 偏波の基本モードが 9 番目以降 (目標の近くを直接解く経路)
+    ("fullvec_wide_90", FB, ("xmesh", "ymesh", "beam", "refindex"),
+     ("xmesh = -4e-6 40 4e-6", "ymesh = -0.6e-6 24 0.6e-6", "material = 1 12.1104 0 1 0",
+      "geometry = 4 1 -3.5e-6 3.5e-6 -0.11e-6 0.11e-6 -1 1", "refindex = 2.2", "polarization = full 90", "launch = mode 0"), 1e-6),
+    ("paraxial_pml_mode", FB, ("xmesh", "ymesh", "beam"),     # モードが pml に届くときの警告
+     ("xmesh = -7e-6 30 7e-6", "ymesh = -7e-6 30 7e-6", "launch = mode 0", "pml = 2e-6"), 1e-4),
     ("fullvec_cutoff_45", FV, ("polarization", "geometry = 3"),
      ("geometry = 3 1 -0.6e-6 0.6e-6 -0.1e-6 0.1e-6 0 20e-6", "polarization = full 45"), 1e-6),
     ("semivec_modes", VM, ("polarization",), ("polarization = x",), 1e-6),

@@ -325,24 +325,15 @@ static floatcomplex bpmNPoint(const floatcomplex *n_mat, int ix, int iy, int64_t
     return n_mat[bpmIdPoint(Xc[ix], Yc[iy], Zc[iz])];
 }
 
-// 指定した偏波の完全ベクトルの基本モードが見つからない理由 (警告用)
-static const char *fvMissing(const wabpm_fv_mode *m)
-{
-    if (m->unconverged > 0) return "the full-vector mode solver did not converge.";
-    if (m->missing == 3) return "no fundamental full-vector mode is guided.";
-    return (m->missing == 1)
-        ? "no x-polarized fundamental mode is guided (cut off or mixed with higher modes)."
-        : "no y-polarized fundamental mode is guided (cut off or mixed with higher modes).";
-}
-
 // 領域の端のセルの |E| x 辺のセル数 / |E| の最大値 (4 辺の最大)。端の外側を E = 0 とみたときの傾き x 領域幅
-static double bpmEdgeSlope(const floatcomplex *E)
+static double bpmEdgeSlope(const floatcomplex *E, const floatcomplex *Ey)
 {
     double emax = 0, edge = 0;
     for (int iy = 0; iy < Ny; iy++) {
         for (int ix = 0; ix < Nx; ix++) {
             const floatcomplex v = E[(long)Nx * iy + ix];
-            const double a = hypot(CREALF(v), CIMAGF(v));
+            const double b = (Ey == NULL) ? 0 : hypot(CREALF(Ey[(long)Nx * iy + ix]), CIMAGF(Ey[(long)Nx * iy + ix]));
+            const double a = hypot(hypot(CREALF(v), CIMAGF(v)), b);
             emax = MAX(emax, a);
             if ((Nx > 1) && (((ix == 0) && !BPM.symx) || (ix == Nx - 1))) edge = MAX(edge, a * Nx);
             if ((Ny > 1) && (((iy == 0) && !BPM.symy) || (iy == Ny - 1))) edge = MAX(edge, a * Ny);
@@ -807,6 +798,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         EfinalY = (floatcomplex *)calloc((size_t)Nx * Ny, sizeof(floatcomplex));
     }
     int fvLaunched = 0;     // 完全ベクトルの基本モードで励振したか (E1y を設定済み)
+    double launchAngle = BPM.polAngle;   // 励振した界の偏波角 [度] (ログ用)
     int modeLaunched = 0;   // 導波モードで励振したか
     double *sweepPin = NULL, *sweepPout = NULL;
     double w0 = 0, xc0 = 0, yc0 = 0;              // ビーム諸元 (HDF5 メタデータ用)
@@ -857,6 +849,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     // 完全ベクトルのモードが求まらない波長では励振をスカラー経路へ戻すため、
     // 前の波長の状態 (E1y が設定済みという印) を持ち越さない
     fvLaunched = 0;
+    launchAngle = BPM.polAngle;
     modeLaunched = 0;
 
     // --- PML 係数の構築 (この波長の k0 を使う) ---
@@ -1129,6 +1122,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 Wv.symx = symxE;
                 Wv.symy = symyE;
                 wabpm_fv_mode fm;
+                char why[256];
                 if (wabpm_fv_find_mode(&Wv, n2m, BPM.polAngle * DTOR, 500, 1e-9, fx, fy, &fm) > 0) {
                     const double volt = (NFeed > 0) ? Feed[0].volt : 1;
                     const double ktx = k0 * P->n_0 * sin(BPM.tiltx * DTOR);
@@ -1151,18 +1145,19 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                         power += std::norm(ex) + std::norm(ey);
                     }
                     P->precisePower = power;
-                    mode_neff = (fm.frac[1] > fm.frac[0]) ? fm.neff[1] : fm.neff[0];
+                    mode_neff = (fm.frac[1] > fm.frac[0] + 1e-3) ? fm.neff[1] : fm.neff[0];   // 割合の大きい方 (同じなら neff の大きい方)
+                    launchAngle = fm.angle;
                     fvLaunched = launched = 1;
                     nLaunch = 1;
                     int len = sprintf(str, "launch : full-vector fundamental mode, ");
                     len += wabpm_fv_describe(&fm, k0, str + len);
                     if (nFound > 0) len += sprintf(str + len, " (scalar mode 0 : %.6f)", neff[0]);
-                    len += sprintf(str + len, ", polarization angle = %.1f [deg]", BPM.polAngle);
-                    if (fm.missing) sprintf(str + len, "\n*** warning : %s Only the %c-polarized one is launched.",
-                                            fvMissing(&fm), (fm.missing == 1) ? 'y' : 'x');
+                    len += sprintf(str + len, ", polarization angle = %.1f [deg]", launchAngle);
+                    if (wabpm_fv_warning(&fm, BPM.polAngle, why)) sprintf(str + len, "\n*** warning : %s", why);
                 }
                 else {
-                    sprintf(str, "*** warning : launch = mode 0 : %s%s", fvMissing(&fm),
+                    wabpm_fv_warning(&fm, BPM.polAngle, why);
+                    sprintf(str, "*** warning : launch = mode 0 : %s%s", why,
                             launched ? " Using the scalar mode split by the polarization angle." : "");
                 }
                 if (io) fprintf(fp, "%s\n", str);
@@ -1238,7 +1233,12 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             fprintf(stdout, "%s\n", str);
         }
         if (info.complex_pairs > 0) {
-            sprintf(str, "modes : %d pair(s) of complex eigenvalues in the guided range are excluded (refine the mesh).", info.complex_pairs);
+            sprintf(str, "modes : %d pair(s) of complex eigenvalues in the guided range are excluded.", info.complex_pairs);
+            if (io) fprintf(fp, "%s\n", str);
+            fprintf(stdout, "%s\n", str);
+        }
+        if (info.unphysical > 0) {
+            sprintf(str, "modes : %d or more spurious state(s) at stair-cased corners (neff too large for a guided mode) are excluded.", info.unphysical);
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
         }
@@ -1276,17 +1276,23 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             char desc[256] = "mode 1";
             if (fullvec) {
                 wabpm_fv_mode fm;
+                char why[256];
                 sup = new std::complex<double>[2 * NN2];
                 if (wabpm_fv_find_mode(&Wm, n2m, BPM.polAngle * DTOR, 500, 1e-9, sup, sup + NN2, &fm,
                                        BPM.nmodes, nModesFound, modeFields, modeNeff) > 0) {
                     mf = sup;
                     int len = sprintf(desc, "the fundamental mode, ");
                     len += wabpm_fv_describe(&fm, k0, desc + len);
-                    sprintf(desc + len, ", polarization angle = %.1f [deg]", BPM.polAngle);
-                }
-                if (fm.missing) {
-                    sprintf(str, "*** warning : modes = ... excite : %s", fvMissing(&fm));
-                    if (io) fprintf(fp, "%s\n", str);
+                    launchAngle = fm.angle;
+                    sprintf(desc + len, ", polarization angle = %.1f [deg]", launchAngle);
+                    }
+                    if (wabpm_fv_warning(&fm, BPM.polAngle, why)) {
+                        int len = sprintf(str, "*** warning : modes = ... excite : %s", why);
+                        if (mf != sup) {
+                            launchAngle = wabpm_fv_angle(modeFields, modeFields + NN2, NN2);
+                            sprintf(str + len, " Mode 1 is launched instead (polarized at %.1f [deg]).", launchAngle);
+                        }
+                        if (io) fprintf(fp, "%s\n", str);
                     fprintf(stdout, "%s\n", str);
                 }
             }
@@ -1364,7 +1370,15 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
 
     // 既定の近軸は領域の端で勾配 0、モード解析は端で E = 0 とする。界が端に届くモードは近軸の固有モードでは
     // なくなり、伝搬中に崩れるので警告する (端のセルの傾き x 領域幅 : y に一様なスラブで pi、閉じたモードでほぼ 0)
-    if (modeLaunched && !BPM.pol && !BPM.wideangle && !(BPM.evdamp > 0) && !(BPM.pmlw > 0) && (bpmEdgeSlope(P->E1) > 0.5)) {
+    const double edgeSlope = modeLaunched ? bpmEdgeSlope(P->E1, fullvec ? E1y : NULL) : 0;
+    if ((BPM.pmlw > 0) && (edgeSlope > 0.2)) {
+        // pml の中と外側の壁に届いた裾は、無損失でも電力を増減させる (傾き 0.2 で 1 mm あたり 1% 程度)
+        sprintf(str, "*** warning : the launched mode reaches the pml. Its power will drift (grow or decay) even without loss."
+                     " Enlarge the domain.");
+        if (io) fprintf(fp, "%s\n", str);
+        fprintf(stdout, "%s\n", str);
+    }
+    if (!BPM.pol && !BPM.wideangle && !(BPM.evdamp > 0) && !(BPM.pmlw > 0) && (edgeSlope > 0.5)) {
         sprintf(str, "*** warning : the launched mode reaches the edge of the domain, where the default paraxial scheme"
                      " (zero gradient) and the mode solver (E = 0) use different boundary conditions. The mode will not be"
                      " preserved. Use wideangle = 2, or enlarge the domain unless the core itself touches the edge.");
@@ -1493,7 +1507,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         if (io) fprintf(fp, "%s\n", str);
         fprintf(stdout, "%s\n", str);
         if (fullvec) {
-            sprintf(str, "full-vector : input polarization angle = %.1f [deg]%s", BPM.polAngle,
+            sprintf(str, "full-vector : input polarization angle = %.1f [deg]%s", launchAngle,
                     fvLaunched ? " (mode launch)" : " (Ex = cos, Ey = sin)");
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
