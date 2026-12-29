@@ -2,9 +2,14 @@
 #ifndef _EV_H_
 #define _EV_H_
 
+#include <stdio.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// HTML 出力 : 文字列を JavaScript の "..." の中に書く (引用符などをエスケープする)
+extern void ev_putJsString(FILE *, const char []);
 
 // ev2d
 extern void ev2d_init(double, double);

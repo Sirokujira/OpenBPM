@@ -12,6 +12,23 @@ static size_t put(const void *data, size_t size, size_t n, FILE *fp)
 	return (n > 0) ? fwrite(data, size, n, fp) : 0;
 }
 
+// near3d の 1 成分・1 周波数。配列が無い (BPM : memalloc_bpm) ときは 0 を NN 個書く
+static size_t put_near3d(const float *data, int64_t n0, FILE *fp)
+{
+	static const float zero[4096] = {0};
+	size_t num = 0;
+
+	if (data != NULL) {
+		return put(&data[n0], sizeof(float), NN, fp);
+	}
+	for (int64_t n = 0; n < NN; n += 4096) {
+		num += put(zero, sizeof(float), (size_t)MIN(4096, NN - n), fp);
+	}
+
+	return num;
+}
+
+
 void writeout(FILE *fp)
 {
 	size_t num = 0;
@@ -72,18 +89,18 @@ void writeout(FILE *fp)
 
 	for (int ifreq = 0; ifreq < NFreq2; ifreq++) {
 		int64_t n0 = ifreq * NN;
-		num += put(&cEx_r[n0], sizeof(float), NN, fp);
-		num += put(&cEx_i[n0], sizeof(float), NN, fp);
-		num += put(&cEy_r[n0], sizeof(float), NN, fp);
-		num += put(&cEy_i[n0], sizeof(float), NN, fp);
-		num += put(&cEz_r[n0], sizeof(float), NN, fp);
-		num += put(&cEz_i[n0], sizeof(float), NN, fp);
-		num += put(&cHx_r[n0], sizeof(float), NN, fp);
-		num += put(&cHx_i[n0], sizeof(float), NN, fp);
-		num += put(&cHy_r[n0], sizeof(float), NN, fp);
-		num += put(&cHy_i[n0], sizeof(float), NN, fp);
-		num += put(&cHz_r[n0], sizeof(float), NN, fp);
-		num += put(&cHz_i[n0], sizeof(float), NN, fp);
+		num += put_near3d(cEx_r, n0, fp);
+		num += put_near3d(cEx_i, n0, fp);
+		num += put_near3d(cEy_r, n0, fp);
+		num += put_near3d(cEy_i, n0, fp);
+		num += put_near3d(cEz_r, n0, fp);
+		num += put_near3d(cEz_i, n0, fp);
+		num += put_near3d(cHx_r, n0, fp);
+		num += put_near3d(cHx_i, n0, fp);
+		num += put_near3d(cHy_r, n0, fp);
+		num += put_near3d(cHy_i, n0, fp);
+		num += put_near3d(cHz_r, n0, fp);
+		num += put_near3d(cHz_i, n0, fp);
 	}
 
 	fwrite(&num, sizeof(size_t), 1, fp);

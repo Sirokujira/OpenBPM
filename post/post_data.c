@@ -7,7 +7,17 @@ read post data
 #include "obpm.h"
 #include "obpm_prototype.h"
 
-#define MAXTOKEN 1000
+#define MAXTOKEN (LINESIZE / 2 + 1)   // 1 行に入り得る語数の上限 (途中で切り捨てない)
+
+// 近傍界の成分名 : E, Ex, Ey, Ez, H, Hx, Hy, Hz (大文字小文字を区別しない)。
+// 正しければ 1 を返し、1 文字目を大文字に揃える
+static int near_component(char *cmp)
+{
+	cmp[0] = (char)toupper((int)cmp[0]);
+	if ((cmp[0] != 'E') && (cmp[0] != 'H')) return 0;
+	return (cmp[1] == '\0') || (strchr("xyzXYZ", cmp[1]) != NULL);
+}
+
 
 int post_data(FILE *fp)
 {
@@ -229,7 +239,7 @@ int post_data(FILE *fp)
 			}
 		}
 		else if (!strcmp(strkey, "plotnear1d")) {
-			if ((ntoken < 6) || (strlen(token[2]) > 2) || (strlen(token[3]) > 1)) {
+			if ((ntoken < 6) || (strlen(token[2]) > 2) || (strlen(token[3]) > 1) || !near_component(token[2])) {
 				printf(errfmt3, strkey, NNear1d + 1);
 				return 1;
 			}
@@ -241,7 +251,7 @@ int post_data(FILE *fp)
 			NNear1d++;
 		}
 		else if (!strcmp(strkey, "plotnear2d")) {
-			if ((ntoken < 5) || (strlen(token[2]) > 2) || (strlen(token[3]) > 1)) {
+			if ((ntoken < 5) || (strlen(token[2]) > 2) || (strlen(token[3]) > 1) || !near_component(token[2])) {
 				printf(errfmt3, strkey, NNear2d + 1);
 				return 1;
 			}

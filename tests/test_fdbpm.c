@@ -124,7 +124,8 @@ static void rig_init(struct rig *R, int Nx, int Ny, int Nz,
 	}
 	P->precisePower = power;
 	P->EfieldPower = 0;
-	P->precisePowerDiff = 0;
+	P->powerBefore = 0;
+	P->powerAfter = 0;
 }
 
 /* Nz ステップ伝搬する (呼び出し順は sol/solve_bpm.cpp と同一) */
@@ -321,12 +322,17 @@ static double tilt_run(int Nx, int Ny, double pmlW, double win, double *pin)
 		}
 	}
 	floatcomplex *g[4] = {NULL, NULL, NULL, NULL};
+	double *c[4] = {NULL, NULL, NULL, NULL};
 	if (pmlW > 0) {
 		const double smax = -(3.0 + 1.0) * log(1e-20) / (2 * R.k0 * n * pmlW);
 		for (int k = 0; k < 4; k++) g[k] = (floatcomplex *)malloc((size_t)((k < 2) ? Nx : Ny) * sizeof(floatcomplex));
 		pml_axis(Nx, dx, pmlW, smax, g[0], g[1]);
 		pml_axis(Ny, dx, pmlW, smax, g[2], g[3]);
 		R.P.pmlxm = g[0]; R.P.pmlxp = g[1]; R.P.pmlym = g[2]; R.P.pmlyp = g[3];
+		for (int k = 0; k < 4; k++) c[k] = (double *)malloc((size_t)((k < 2) ? Nx : Ny) * 2 * sizeof(double));
+		bpm_pml_pivots(R.P.ax, g[0], g[1], Nx, 0, c[0], c[1]);
+		bpm_pml_pivots(R.P.ay, g[2], g[3], Ny, 0, c[2], c[3]);
+		R.P.pmlxw = c[0]; R.P.pmlxr = c[1]; R.P.pmlyw = c[2]; R.P.pmlyr = c[3];
 	}
 	*pin = R.P.precisePower;
 	rig_run(&R);
@@ -340,6 +346,7 @@ static double tilt_run(int Nx, int Ny, double pmlW, double win, double *pin)
 		}
 	}
 	for (int k = 0; k < 4; k++) free(g[k]);
+	for (int k = 0; k < 4; k++) free(c[k]);
 	rig_free(&R);
 	return p;
 }

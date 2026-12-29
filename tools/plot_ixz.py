@@ -3,6 +3,7 @@
 
 生成物 (入力 HDF5 と同じディレクトリに出力):
   - <prefix>_ixz.png    : 伝搬マップ |E(x, y=Ny/2, z)|^2 (/field/Ixz)
+  - <prefix>_iyz.png    : 伝搬マップ |E(x=Nx/2, y, z)|^2 (/field/Iyz)
   - <prefix>_final.png  : 最終電界 |E(x,y)|^2 と屈折率分布 (/field/Efinal_*, n_out_r)
   - <prefix>_trace.png  : z ごとのスカラー推移 (/trace : パワー・ピーク強度・重心・幅)
   - <prefix>_overlap.png: 各導波モードへのパワー占有率の z 推移 (/trace/overlap。
@@ -54,6 +55,7 @@ def main():
 
     with h5py.File(args.h5file, "r") as f:
         ixz = f["/field/Ixz"][:] if "/field/Ixz" in f else None
+        iyz = f["/field/Iyz"][:] if "/field/Iyz" in f else None
         er = f["/field/Efinal_r"][:]
         ei = f["/field/Efinal_i"][:]
         # 完全ベクトル (polarization = full) のときだけ存在する Ey 成分
@@ -74,7 +76,10 @@ def main():
         # 節点座標。対称境界の半領域など、原点が中央に無いメッシュでも正しい位置に描く
         xn = f["/metadata/Xn"][:] if "/metadata/Xn" in f else None
         yn = f["/metadata/Yn"][:] if "/metadata/Yn" in f else None
+        zn = f["/metadata/Zn"][:] if "/metadata/Zn" in f else None
         frame_interval = read_scalar(f, "/metadata/frame_interval", 0)
+        # 入射電力。/trace/power の先頭は第 1 ステップ後の値なので、無い古いファイルでだけ代用する
+        power_in = read_scalar(f, "/metadata/power_in", 0)
         trace = {}
         if "/trace" in f:
             for k in ("z", "power", "peak", "centroid_x", "centroid_y", "width_x", "width_y"):
@@ -104,9 +109,11 @@ def main():
             return [node[0] * 1e6, node[-1] * 1e6]
         return [-n / 2 * d * 1e6, n / 2 * d * 1e6]
 
-    def scale(I):
+    def scale(I, ref=None):
+        """dB 表示 (ref が 0 dB。省略時はその図の最大値)"""
         if args.db:
-            ref = I.max() if I.max() > 0 else 1.0
+            ref = I.max() if ref is None else ref
+            ref = ref if ref > 0 else 1.0
             return 10 * np.log10(np.maximum(I / ref, 1e-8))
         return I
 
@@ -118,21 +125,27 @@ def main():
     unit = "um" if dx else "cell"
 
     # --- 伝搬マップ ---
-    if ixz is not None:
-        Nz = ixz.shape[0]
+    # ixz : 中央の行 (y 固定)、iyz : 中央の列 (x 固定)
+    for imap, node, n, d, ax_name, cut in ((ixz, xn, Nx, dx, "x", "row"),
+                                           (iyz, yn, Ny, dy, "y", "column")):
+        if imap is None:
+            continue
+        Nz = imap.shape[0]
+        # z は 0 から始まるとは限らない (zmesh の始点)
+        z0 = zn[0] if zn is not None else 0.0
         fig, ax = plt.subplots(figsize=(8, 5))
-        ext = ([0, Nz * dz * 1e6] + extent(xn, Nx, dx)
-               if (dx and dz) else None)
-        im = ax.imshow(scale(ixz).T, origin="lower", aspect="auto", extent=ext,
+        ext = ([z0 * 1e6, (z0 + Nz * dz) * 1e6] + extent(node, n, d)
+               if (d and dz) else None)
+        im = ax.imshow(scale(imap).T, origin="lower", aspect="auto", extent=ext,
                        cmap="inferno")
         ax.set_xlabel(f"z [{unit}]")
-        ax.set_ylabel(f"x [{unit}]")
-        ax.set_title("|E(x, z)|^2 (center row)" + (" [dB]" if args.db else ""))
+        ax.set_ylabel(f"{ax_name} [{unit}]")
+        ax.set_title(f"|E({ax_name}, z)|^2 (center {cut})" + (" [dB]" if args.db else ""))
         fig.colorbar(im, ax=ax)
         fig.tight_layout()
-        fig.savefig(f"{prefix}_ixz.png", dpi=150)
+        fig.savefig(f"{prefix}_i{ax_name}z.png", dpi=150)
         plt.close(fig)
-        print(f"wrote {prefix}_ixz.png")
+        print(f"wrote {prefix}_i{ax_name}z.png")
 
     # --- 最終電界と屈折率分布 ---
     ncols = 2 if n_out is not None else 1
@@ -181,7 +194,7 @@ def main():
             #   なることがある。生値のまま描くと matplotlib が数値ノイズまで
             #   拡大表示して「激しく振動している」ように見えるため、入口で
             #   正規化して 0 を含む縦軸で描く (伝搬損失として読める形にする)。
-            ("power",      "power P(z)/P(0)",        1.0,  None, True),
+            ("power",      "power P(z)/P(in)" if power_in else "power P(z)/P(first)", 1.0, None, True),
             ("peak",       "peak |E|^2 (norm.)",     1.0,  None, True),
             ("centroid_x", "centroid [um]",          1e6,  "centroid_y", False),
             ("width_x",    "beam width 2sigma [um]", 1e6,  "width_y", False),
@@ -193,7 +206,7 @@ def main():
             def prep(k):
                 v = trace[k] * sc
                 if norm:
-                    v0 = v[0]
+                    v0 = power_in if (k == "power" and power_in) else v[0]
                     return (v / v0) if v0 != 0 else v
                 return v
             ax.plot(zum, prep(key), label=key)
@@ -213,7 +226,7 @@ def main():
         print(f"wrote {prefix}_trace.png")
 
     # --- モード結合率の z 推移 (/trace/overlap) ---
-    if overlap is not None and trace.get("z") is not None and overlap.shape[1] > 1:
+    if overlap is not None and trace.get("z") is not None and overlap.shape[0] > 0 and overlap.shape[1] > 1:
         zum = trace["z"] * 1e6
         fig, ax = plt.subplots(figsize=(8, 4))
         for m in range(overlap.shape[0]):
@@ -222,9 +235,9 @@ def main():
         if overlap.shape[0] > 1:
             ax.plot(zum, overlap.sum(axis=0), "k--", lw=1, label="sum")
         ax.set_xlabel("z [um]")
-        ax.set_ylabel("power fraction")
+        ax.set_ylabel("overlap $\\eta_m$")
         ax.set_title("Mode coupling ratio (/trace/overlap)")
-        ax.set_ylim(0, 1.05)
+        ax.set_ylim(0, max(1.05, 1.05 * float(overlap.sum(axis=0).max())))   # 直交しないモードでは和が 1 を超える
         ax.grid(alpha=0.3)
         ax.legend(fontsize=8)
         fig.tight_layout()
@@ -294,13 +307,14 @@ def main():
         nfr = frames.shape[0]
         vmax = frames.max()
         fig, ax = plt.subplots(figsize=(6, 5))
-        im = ax.imshow(scale(frames[0]), origin="lower", extent=extent_xy(),
+        # 0 dB はフレームごとではなく全体の最大値 (減衰が見えるように)
+        im = ax.imshow(scale(frames[0], frames.max()), origin="lower", extent=extent_xy(),
                        cmap="inferno",
                        vmin=(-80 if args.db else 0),
                        vmax=(0 if args.db else vmax))
         ax.set_xlabel(f"x [{unit}]")
         ax.set_ylabel(f"y [{unit}]")
-        fig.colorbar(im, ax=ax)
+        fig.colorbar(im, ax=ax, label="dB (max of all frames)" if args.db else None)
 
         def frame_z_um(i):
             if frames_z is not None:
@@ -311,7 +325,7 @@ def main():
             return i, "frame"
 
         def update(i):
-            im.set_data(scale(frames[i]))
+            im.set_data(scale(frames[i], frames.max()))
             z, zu = frame_z_um(i)
             ax.set_title(f"|E(x, y)|^2  z = {z:.1f} {zu}")
             return [im]

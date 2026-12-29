@@ -3,12 +3,14 @@ postbpm.c
 
 BPM 出力 (time_series_data.h5 の /field) の可視化。
   - /field/Ixz       : 伝搬マップ |E(x, y=Ny/2, z)|^2 (Nz x Nx) → 等高線ページ
+  - /field/Iyz       : 伝搬マップ |E(x=Nx/2, y, z)|^2 (Nz x Ny) → 等高線ページ
   - /field/Efinal_r/i: 最終断面電界 (Ny x Nx) → |E| 等高線ページ
   - /field/frames    : |E(x,y)|^2 スナップショット (nframes x Ny x Nx)
                        → 等間隔に最大 BPM_FRAME_PAGES 枚の等高線ページ
   - /trace/*         : z 伝搬に沿ったスカラー推移 → 折れ線グラフページ
                        (パワー・ピーク強度・ビーム幅・重心・モード結合率)
 FDTD 用の post が読む obpm.out には含まれないため、ここで HDF5 を直接読む。
+座標も /metadata から読むので、obpm.out が無くても (-no-fdtd-out) 描画できる。
 BPM 出力が無い場合 (純粋な FDTD 実行) は何もしない。
 */
 
@@ -21,6 +23,7 @@ BPM 出力が無い場合 (純粋な FDTD 実行) は何もしない。
 #define BPM_H5_FILE   "time_series_data.h5"
 #define BPM_CSV_FILE  "bpm_ixz.csv"
 #define BPM_DB_RANGE  40.0    /* 等高線のダイナミックレンジ [dB] */
+#define BPM_MAX_CELLS 250     /* 等高線 1 枚の縦横それぞれの最大セル数 (超えたら平均して間引く) */
 #define BPM_FRAME_PAGES 6     /* frames から描画する最大ページ数 (等間隔に間引く) */
 
 /* 2次元データセットを読む (呼び出し側で free)。失敗時 NULL */
@@ -128,6 +131,51 @@ static double *readTrace(hid_t file, const char *path, hsize_t expect)
 	return v;
 }
 
+/* 節点座標 (/metadata/Xn など) の先頭と、セル 0..n-1 の終わりの座標。
+   格子より長いデータなど座標が分からないものは番号 (0, n) にする */
+static void nodeRange(hid_t file, const char *path, int n, double *lo, double *hi)
+{
+	hsize_t nn = 0;
+	double *v = read1d(file, path, &nn);
+	*lo = 0;
+	*hi = n;
+	if ((v != NULL) && ((hsize_t)n < nn)) {
+		*lo = v[0];
+		*hi = v[n];
+	}
+	free(v);
+}
+
+/* BPM の結果を開く。無ければ (FDTD の実行を含む) 負の値を返す */
+static hid_t openBpm(void)
+{
+	/* 無いファイルを H5Fopen に渡すと HDF5 のエラー表示が出るので先に調べる */
+	FILE *fp = fopen(BPM_H5_FILE, "rb");
+	if (fp == NULL) return -1;
+	fclose(fp);
+
+	hid_t file = H5Fopen(BPM_H5_FILE, H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file < 0) {
+		printf("*** file %s open error.\n", BPM_H5_FILE);
+		return -1;
+	}
+	if ((H5Lexists(file, "/field", H5P_DEFAULT) <= 0) ||
+	    (H5Lexists(file, "/field/Efinal_r", H5P_DEFAULT) <= 0)) {
+		H5Fclose(file);
+		return -1;
+	}
+	return file;
+}
+
+/* BPM の結果 (time_series_data.h5) があれば 1 を返す */
+int bpm_results(void)
+{
+	hid_t file = openBpm();
+	if (file < 0) return 0;
+	H5Fclose(file);
+	return 1;
+}
+
 /* z を横軸とする折れ線グラフページを1枚描く。
    nseries 本の系列を同じ縦軸 (共通の min/max) で重ねる。
    縦軸を共有するので、単位の異なる量を混ぜないこと。 */
@@ -188,43 +236,95 @@ static void tracePage(int nz, const double *z,
 	ev2dlib_Yaxis(py0, py1, px0, 0.8 * fs, str, smax, ylabel);
 }
 
-/* dB スケールの等高線ページを1枚描く (data は行 = 縦軸, 列 = 横軸) */
-static void contourPage(const double *data, int rows, int cols,
+/* 等高線の節点 : セル b 個ずつの平均をブロックの中心に置き、両端は枠まで延ばす。
+   u : 0 〜 1 の位置、id : 値を取るブロック (要素数はブロック数 + 2)。戻り値は節点数。
+   shift : セルの中心から値のある位置まで (セル単位)。伝搬マップの行 iz は
+   ステップ実行後 = セルの終端の値なので 0.5 */
+static int contourNodes(int n, int b, double shift, double u[], int id[])
+{
+	const int nb = (n + b - 1) / b;
+	int m = 0;
+	u[m] = 0;
+	id[m++] = 0;
+	for (int k = 0; k < nb; k++) {
+		const double c = ((0.5 * ((double)(k * b) + MIN((k + 1) * b, n))) + shift) / n;
+		if (c > 1 - 1e-9) break;
+		u[m] = c;
+		id[m++] = k;
+	}
+	u[m] = 1;
+	id[m++] = nb - 1;
+	return m;
+}
+
+/* dB スケールの等高線ページを1枚描く (data は行 = 縦軸, 列 = 横軸)。
+   equal = 1 なら縦横の縮尺を揃える (断面図用。円が円に見える)。
+   伝搬マップは z が桁違いに長いので枠いっぱいに描く (equal = 0) */
+static void contourPage(const double *src, int nrow, int ncol, int equal,
 	const char *title, const char *xlabel, const char *ylabel,
 	double xmin, double xmax, double ymin, double ymax)
 {
 	/* ピーク基準の dB へ変換 (床 -BPM_DB_RANGE dB) */
 	double peak = 0;
-	for (int i = 0; i < rows * cols; i++) {
-		if (data[i] > peak) peak = data[i];
+	for (size_t i = 0; i < (size_t)nrow * ncol; i++) {
+		if (src[i] > peak) peak = src[i];
 	}
 	if (peak <= 0) return;
 
-	double **z = (double **)malloc((cols + 1) * sizeof(double *));
-	double *zbuf = (double *)malloc((size_t)(cols + 1) * (rows + 1) * sizeof(double));
-	double *xg = (double *)malloc((cols + 1) * sizeof(double));
-	double *yg = (double *)malloc((rows + 1) * sizeof(double));
-	if ((z == NULL) || (zbuf == NULL) || (xg == NULL) || (yg == NULL)) {
-		free(z); free(zbuf); free(xg); free(yg);
+	/* 描画の点数を画面の分解能程度に抑える。1 セルごとに数百バイトの図形になるので、
+	   数千ステップの伝搬マップをそのまま描くと ev.ev2 が 1 GB 近くになる。
+	   br x bc 個のセルの強度を平均する (端の余りはその個数で平均) */
+	const int br = (nrow + BPM_MAX_CELLS - 1) / BPM_MAX_CELLS;
+	const int bc = (ncol + BPM_MAX_CELLS - 1) / BPM_MAX_CELLS;
+	const int rows = (nrow + br - 1) / br;
+	const int cols = (ncol + bc - 1) / bc;
+	double *data = (double *)calloc((size_t)rows * cols, sizeof(double));
+	if (data == NULL) return;
+	for (int r = 0; r < nrow; r++) {
+		const int h = MIN(br, nrow - (r / br) * br);
+		for (int c = 0; c < ncol; c++) {
+			const int w = MIN(bc, ncol - (c / bc) * bc);
+			data[(size_t)(r / br) * cols + (c / bc)] += src[(size_t)r * ncol + c] / (h * w);
+		}
+	}
+
+	double **z = (double **)malloc((cols + 2) * sizeof(double *));
+	double *zbuf = (double *)malloc((size_t)(cols + 2) * (rows + 2) * sizeof(double));
+	double *xg = (double *)malloc((cols + 2) * sizeof(double));
+	double *yg = (double *)malloc((rows + 2) * sizeof(double));
+	int *ic = (int *)malloc((cols + 2) * sizeof(int));
+	int *jr = (int *)malloc((rows + 2) * sizeof(int));
+	if ((z == NULL) || (zbuf == NULL) || (xg == NULL) || (yg == NULL) || (ic == NULL) || (jr == NULL)) {
+		free(z); free(zbuf); free(xg); free(yg); free(ic); free(jr); free(data);
 		return;
 	}
 
 	/* ページ座標系: 余白付きの矩形にマップ */
-	const double px0 = 0.14 * Width2d, px1 = 0.92 * Width2d;
-	const double py0 = 0.16 * Height2d, py1 = 0.84 * Height2d;
-	for (int i = 0; i <= cols; i++) {
-		xg[i] = px0 + (px1 - px0) * i / cols;
+	const double left = 0.14 * Width2d;
+	double px0 = left, px1 = 0.92 * Width2d;
+	const double py0 = 0.16 * Height2d;
+	double py1 = 0.84 * Height2d;
+	if (equal && (xmax > xmin) && (ymax > ymin)) {
+		const double sx = (px1 - px0) / (xmax - xmin);
+		const double sy = (py1 - py0) / (ymax - ymin);
+		if (sx > sy) {
+			const double w = sy * (xmax - xmin), xc = (px0 + px1) / 2;
+			px0 = xc - (w / 2);
+			px1 = xc + (w / 2);
+		}
+		else {
+			py1 = py0 + (sx * (ymax - ymin));
+		}
 	}
-	for (int j = 0; j <= rows; j++) {
-		yg[j] = py0 + (py1 - py0) * j / rows;
-	}
+	const int nx = contourNodes(ncol, bc, 0, xg, ic);
+	const int ny = contourNodes(nrow, br, equal ? 0 : 0.5, yg, jr);
+	for (int i = 0; i < nx; i++) xg[i] = px0 + ((px1 - px0) * xg[i]);
+	for (int j = 0; j < ny; j++) yg[j] = py0 + ((py1 - py0) * yg[j]);
 	/* ev2dlib_contour は z[i][j] (i: 横, j: 縦) の節点値を期待する */
-	for (int i = 0; i <= cols; i++) {
-		z[i] = &zbuf[(size_t)i * (rows + 1)];
-		for (int j = 0; j <= rows; j++) {
-			const int ci = (i < cols) ? i : cols - 1;
-			const int rj = (j < rows) ? j : rows - 1;
-			const double v = data[(size_t)rj * cols + ci];
+	for (int i = 0; i < nx; i++) {
+		z[i] = &zbuf[(size_t)i * (rows + 2)];
+		for (int j = 0; j < ny; j++) {
+			const double v = data[(size_t)jr[j] * cols + ic[i]];
 			double db = 10.0 * log10((v > 0 ? v : 1e-30) / peak);
 			if (db < -BPM_DB_RANGE) db = -BPM_DB_RANGE;
 			z[i][j] = db;
@@ -232,34 +332,36 @@ static void contourPage(const double *data, int rows, int cols,
 	}
 
 	ev2d_newPage();
-	ev2dlib_contour(cols, rows, xg, yg, z, -BPM_DB_RANGE, 0.0, 1);
+	ev2dlib_contour(nx - 1, ny - 1, xg, yg, z, -BPM_DB_RANGE, 0.0, 1);
 	ev2d_setColor(0, 0, 0);
 	ev2d_drawRectangle(px0, py0, px1, py1);
 
 	char str[BUFSIZ];
 	const double fs = 0.025 * Width2d;
-	ev2d_drawString(px0, py1 + 0.8 * fs, fs, title);
+	/* 長い題名 (スナップショットの z 位置) がページの右にはみ出さないように縮める
+	   (等幅フォントの 1 文字の幅は高さの約 0.6 倍) */
+	const double fit = (0.98 * Width2d - left) / (0.6 * strlen(title));
+	ev2d_drawString(left, py1 + 0.8 * fs, MIN(fs, fit), title);
 	sprintf(str, "%s : %.3e - %.3e", xlabel, xmin, xmax);
-	ev2d_drawString(px0, py0 - 1.6 * fs, 0.8 * fs, str);
+	ev2d_drawString(left, py0 - 1.6 * fs, 0.8 * fs, str);
 	sprintf(str, "%s : %.3e - %.3e", ylabel, ymin, ymax);
-	ev2d_drawString(px0, py0 - 2.8 * fs, 0.8 * fs, str);
+	ev2d_drawString(left, py0 - 2.8 * fs, 0.8 * fs, str);
 	sprintf(str, "0dB(peak) - -%.0fdB", BPM_DB_RANGE);
-	ev2d_drawString(px1 - 12.0 * 0.8 * fs, py1 + 0.8 * fs, 0.8 * fs, str);
+	ev2d_drawString(0.92 * Width2d - (0.6 * 0.8 * fs * strlen(str)), py0 - 1.6 * fs, 0.8 * fs, str);
 
+	free(data);
 	free(z);
 	free(zbuf);
 	free(xg);
 	free(yg);
+	free(ic);
+	free(jr);
 }
 
 int plot2dBpm(void)
 {
-	hid_t file = H5Fopen(BPM_H5_FILE, H5F_ACC_RDONLY, H5P_DEFAULT);
+	hid_t file = openBpm();
 	if (file < 0) return 0;
-	if (H5Lexists(file, "/field", H5P_DEFAULT) <= 0) {
-		H5Fclose(file);
-		return 0;
-	}
 
 	int pages = 0;
 
@@ -268,9 +370,10 @@ int plot2dBpm(void)
 	double *ixz = read2d(file, "/field/Ixz", dims);
 	if (ixz != NULL) {
 		const int nz = (int)dims[0], nx = (int)dims[1];
-		const double x0 = (nx == Nx) ? Xn[0] : 0, x1 = (nx == Nx) ? Xn[Nx] : nx;
-		const double z0 = (nz <= Nz) ? Zn[0] : 0, z1 = (nz <= Nz) ? Zn[nz] : nz;
-		contourPage(ixz, nz, nx, "BPM propagation map |E(x,z)|^2 [dB]",
+		double x0, x1, z0, z1;
+		nodeRange(file, "/metadata/Xn", nx, &x0, &x1);
+		nodeRange(file, "/metadata/Zn", nz, &z0, &z1);
+		contourPage(ixz, nz, nx, 0, "BPM propagation map |E(x,z)|^2 [dB]",
 		            "x[m]", "z[m]", x0, x1, z0, z1);
 		pages++;
 
@@ -287,15 +390,34 @@ int plot2dBpm(void)
 			fclose(fp);
 		}
 
-		/* サマリ: 入口/出口の断面パワー比 (伝搬損失の目安) */
-		double pin = 0, pout = 0;
-		for (int ix = 0; ix < nx; ix++) {
-			pin += ixz[ix];
-			pout += ixz[(size_t)(nz - 1) * nx + ix];
+		/* サマリ: 入射電力に対する出口の断面パワーの比 (伝搬損失の目安)。
+		   Ixz は中央の 1 行だけなので、その和では回折や横ずれまで損失に見える。
+		   断面全体を積分した /trace/power を使う。/trace/power の先頭は第 1 ステップ後の値で、
+		   入射電力ではない (/metadata/power_in。無い古いファイルでは先頭との比を表示する) */
+		printf("BPM: propagation map %d x %d", nz, nx);
+		hsize_t np = 0;
+		double *p = read1d(file, "/trace/power", &np);
+		if ((p != NULL) && (np > 0) && (p[0] > 0)) {
+			const double pin = readScalar(file, "/metadata/power_in", 0);
+			if (pin > 0) printf(", P(end)/P(in) = %.4f", p[np - 1] / pin);
+			else         printf(", P(end)/P(first step) = %.4f", p[np - 1] / p[0]);
 		}
-		printf("BPM: propagation map %d x %d, P(end)/P(start) = %.4f\n",
-		       nz, nx, (pin > 0) ? pout / pin : 0.0);
+		printf("\n");
+		free(p);
 		free(ixz);
+	}
+
+	/* ── 伝搬マップ Iyz (Nz x Ny) ── */
+	double *iyz = read2d(file, "/field/Iyz", dims);
+	if (iyz != NULL) {
+		const int nz = (int)dims[0], ny = (int)dims[1];
+		double y0, y1, z0, z1;
+		nodeRange(file, "/metadata/Yn", ny, &y0, &y1);
+		nodeRange(file, "/metadata/Zn", nz, &z0, &z1);
+		contourPage(iyz, nz, ny, 0, "BPM propagation map |E(y,z)|^2 [dB]",
+		            "y[m]", "z[m]", y0, y1, z0, z1);
+		pages++;
+		free(iyz);
 	}
 
 	/* ── 最終断面 |Efinal| (Ny x Nx) ── */
@@ -326,18 +448,17 @@ int plot2dBpm(void)
 					mag[i] += yr[i] * yr[i] + yi[i] * yi[i];
 				}
 			}
-			const double x0 = (nx == Nx) ? Xn[0] : 0;
-			const double x1 = (nx == Nx) ? Xn[Nx] : nx;
-			const double y0 = (ny == Ny) ? Yn[0] : 0;
-			const double y1 = (ny == Ny) ? Yn[Ny] : ny;
-			contourPage(mag, ny, nx, "BPM final field |E(x,y)|^2 [dB]",
+			double x0, x1, y0, y1;
+			nodeRange(file, "/metadata/Xn", nx, &x0, &x1);
+			nodeRange(file, "/metadata/Yn", ny, &y0, &y1);
+			contourPage(mag, ny, nx, 1, "BPM final field |E(x,y)|^2 [dB]",
 			            "x[m]", "y[m]", x0, x1, y0, y1);
 			pages++;
 			if (hasEy) {
 				for (size_t i = 0; i < (size_t)ny * nx; i++) {
 					mag[i] = yr[i] * yr[i] + yi[i] * yi[i];
 				}
-				contourPage(mag, ny, nx, "BPM final field |Ey(x,y)|^2 [dB]",
+				contourPage(mag, ny, nx, 1, "BPM final field |Ey(x,y)|^2 [dB]",
 				            "x[m]", "y[m]", x0, x1, y0, y1);
 				pages++;
 			}
@@ -370,10 +491,10 @@ int plot2dBpm(void)
 			free(framesZ);
 			framesZ = NULL;
 		}
-		const double x0 = (nx == Nx) ? Xn[0] : 0;
-		const double x1 = (nx == Nx) ? Xn[Nx] : nx;
-		const double y0 = (ny == Ny) ? Yn[0] : 0;
-		const double y1 = (ny == Ny) ? Yn[Ny] : ny;
+		double x0, x1, y0, y1, z0, z1;
+		nodeRange(file, "/metadata/Xn", nx, &x0, &x1);
+		nodeRange(file, "/metadata/Yn", ny, &y0, &y1);
+		nodeRange(file, "/metadata/Zn", 0, &z0, &z1);
 		for (int p = 0; p < npage; p++) {
 			/* 先頭と末尾を必ず含む等間隔サンプリング (四捨五入で偏りを避ける) */
 			const int idx = (npage > 1) ? (int)(((double)p * (nf - 1) / (npage - 1)) + 0.5) : 0;
@@ -384,12 +505,12 @@ int plot2dBpm(void)
 			}
 			else if ((interval > 0) && (dz > 0)) {
 				sprintf(title, "BPM snapshot |E(x,y)|^2 [dB]  z = %.6e [m] (frame %d/%d)",
-				        Zn[0] + (((idx * interval) + 1) * dz), idx + 1, nf);
+				        z0 + (((idx * interval) + 1) * dz), idx + 1, nf);
 			}
 			else {
 				sprintf(title, "BPM snapshot |E(x,y)|^2 [dB] (frame %d/%d)", idx + 1, nf);
 			}
-			contourPage(&frames[(size_t)idx * ny * nx], ny, nx, title,
+			contourPage(&frames[(size_t)idx * ny * nx], ny, nx, 1, title,
 			            "x[m]", "y[m]", x0, x1, y0, y1);
 			pages++;
 		}

@@ -32,7 +32,7 @@ test_fullvec.cpp
 既知の制約 (本テストの範囲外。docs/implementation-checklist.md 参照):
   空気クラッド級の高コントラスト (Δn >~ 0.25) の 2D 構造では、半ベクトル (Stern) と
   同じく横方向演算子が非対称で高周波側に複素固有値を持つため、伝搬で偽の成長モードが
-  現れる (広角 Pade では特に顕著)。モード解析 (虚軸伝搬) と近軸のモード伝搬は影響を
+  現れる (広角 Pade では特に顕著)。モード解析と近軸のモード伝搬は影響を
   受けない。テスト 6 を近軸、テスト 7 を中程度のコントラストで行うのはこのため。
 
 格子と許容誤差の根拠 (dx = 0.05um = a/10):
@@ -275,13 +275,12 @@ int main(void)
     }
     wabpm_params W;
     setup(&W, N, dx, k0, 1.2);
-    // 段階 1 (後退オイラー) の虚軸ステップ : 格子スケールの 50 倍
-    const double a_grid = 1.0 / (8.0 / (dx * dx));
-    W.dz = 50 * a_grid * 4 * k0 * W.n0;
+    W.dz = dx;   // モードソルバでは使わない
 
     std::vector<cplx> Ex((size_t)N * N), Ey((size_t)N * N);
-    double nfv = 0;
-    const int ok = wabpm_fv_find_mode(&W, &n2[0], 1, 20000, 1e-11, &Ex[0], &Ey[0], &nfv);
+    wabpm_fv_mode fm_nfv;
+    const int ok = wabpm_fv_find_mode(&W, &n2[0], 0, 500, 1e-10, &Ex[0], &Ey[0], &fm_nfv);
+    const double nfv = fm_nfv.neff[0];
 
     // 比較用 : スカラー (LP01 相当) と半ベクトル (x 偏波, Stern)
     double nsc = 0, nsv = 0;
@@ -289,9 +288,9 @@ int main(void)
         std::vector<cplx> m((size_t)N * N);
         wabpm_params S = W;
         S.pol = 0;
-        wabpm_find_modes(&S, &n2[0], 1, 20000, 1e-11, &m[0], &nsc);
+        wabpm_sv_find_modes(&S, &n2[0], 1, 500, 1e-11, &m[0], &nsc);
         S.pol = 1;
-        wabpm_find_modes(&S, &n2[0], 1, 20000, 1e-11, &m[0], &nsv);
+        wabpm_sv_find_modes(&S, &n2[0], 1, 500, 1e-11, &m[0], &nsv);
     }
     {
         char det[256];
@@ -334,20 +333,18 @@ int main(void)
     // --- 5. 縮退 (y 偏波) ---
     {
         std::vector<cplx> Fx((size_t)N * N), Fy((size_t)N * N);
-        double ny = 0;
-        const int oky = wabpm_fv_find_mode(&W, &n2[0], 2, 20000, 1e-11, &Fx[0], &Fy[0], &ny);
+        wabpm_fv_mode fm_ny;
+        const int oky = wabpm_fv_find_mode(&W, &n2[0], M_PI / 2, 500, 1e-10, &Fx[0], &Fy[0], &fm_ny);
+        const double ny = fm_ny.neff[0];
         char det[128];
         std::snprintf(det, sizeof(det), "neff_x %.9f, neff_y %.9f", nfv, ny);
-        // 虚軸伝搬の ADI 分離誤差 (~2e-5, テスト 6 の注参照) は Stern の方向と ADI の
-        // 分離順の組み合わせが Ex と Ey で異なるため偏波間で一致しない。直接固有値解では
-        // 縮退は厳密 (差 0)。許容は分離誤差の数倍とする (偏波補正 0.049 の 0.2%)
-        check_true("x / y polarization degeneracy", oky && (std::fabs(ny - nfv) < 1e-4), det);
+        // x, y を入れ替えると重なる格子なので、縮退は離散化しても厳密 (差は残差の打ち切りだけ)
+        check_true("x / y polarization degeneracy", oky && (std::fabs(ny - nfv) < 1e-8), det);
     }
 
     // --- 6. 伝搬の整合 (近軸, モードを伝搬) ---
     // 位相から求めた neff は、同じ差分式を疎行列の固有値問題として直接解いた値
-    // 1.1791435 と一致する。モードソルバの値はそれより +2e-5 高い (虚軸伝搬の
-    // ADI 分離誤差 O(a^2)) ので、許容はその分を見込んで 5e-5 とする
+    // 1.1791435 と一致し、残差を 0 にするモードソルバの値とも一致する (差は位相を読む丸めだけ)
     {
         wabpm_params P = W;
         P.n0 = nfv;          // 位相基準を neff に取ると、理想的には位相が進まない
@@ -375,7 +372,7 @@ int main(void)
                       "overlap %.6f (> 0.999), neff from phase %.7f vs mode %.7f (diff %.1e), iters <= %d",
                       eta, nprop, nfv, nprop - nfv, maxit);
         check_true("mode propagation (paraxial)",
-                   (eta > 0.999) && (std::fabs(nprop - nfv) < 5e-5) && (maxit < 50), det);
+                   (eta > 0.999) && (std::fabs(nprop - nfv) < 1e-8) && (maxit < 50), det);
     }
 
     // --- 7. 広角の伝搬 (中程度のコントラスト) ---
@@ -394,8 +391,9 @@ int main(void)
         setup(&Q, M, d2, k0, 1.42);
         Q.dz = 50 * (1.0 / (8.0 / (d2 * d2))) * 4 * k0 * Q.n0;
         std::vector<cplx> Gx((size_t)M * M), Gy((size_t)M * M);
-        double nm = 0;
-        const int okm = wabpm_fv_find_mode(&Q, &m2[0], 1, 20000, 1e-12, &Gx[0], &Gy[0], &nm);
+        wabpm_fv_mode fm_nm;
+        const int okm = wabpm_fv_find_mode(&Q, &m2[0], 0, 500, 1e-10, &Gx[0], &Gy[0], &fm_nm);
+        const double nm = fm_nm.neff[0];
         const double he = largest_root(f2, he1_eq);
         // 近軸の位相速度の理論値 : beta - k0 n0 = k0 (neff^2 - n0^2)/(2 n0)
         const double npar = f2.n2 + (nm * nm - f2.n2 * f2.n2) / (2 * f2.n2);
@@ -439,10 +437,9 @@ int main(void)
                       "neff %.7f vs mode %.7f (diff %+.1e), 1 - overlap %.1e, P/P0 - 1 = %+.1e, iters <= %d",
                       nph[2], nm, nph[2] - nm, 1 - eta[2], pw[2] - 1, itmax);
         // 分離誤差が無ければモードは形を保ち、位相は Pade(1,1) の理論誤差 -2.3e-7 だけ
-        // ずれる。基準 nm 自体が虚軸伝搬の ADI 分離誤差を持つので許容は 2e-6
-        // (分離した広角の誤差 5.3e-5 の 1/25)
+        // ずれる (分離した広角の誤差は 5.3e-5)
         check_true("unsplit wide-angle propagation",
-                   (std::fabs(nph[2] - nm) < 2e-6) && (1 - eta[2] < 1e-6)
+                   (std::fabs(nph[2] - nm) < 5e-7) && (1 - eta[2] < 1e-6)
                    && (std::fabs(pw[2] - 1) < 1e-5) && (itmax < 100), det);
     }
 

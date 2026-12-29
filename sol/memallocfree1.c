@@ -7,7 +7,8 @@ alloc and free
 
 #include "obpm.h"
 
-void memalloc1(void)
+// メッシュ・材料の係数表・時系列の出力 (1 次元の小さな配列)
+static void memalloc1_table(void)
 {
 	size_t size, xsize, ysize, zsize;
 
@@ -26,6 +27,59 @@ void memalloc1(void)
 	RYc = (real_t *)malloc(ysize);
 	RZc = (real_t *)malloc(zsize);
 
+	// material factor
+	size = NMaterial * sizeof(real_t);
+	C1 = (real_t *)malloc(size);
+	C2 = (real_t *)malloc(size);
+	D1 = (real_t *)malloc(size);
+	D2 = (real_t *)malloc(size);
+	memset(C1, 0, size);
+	memset(C2, 0, size);
+	memset(D1, 0, size);
+	memset(D2, 0, size);
+
+	// iteration
+	Iter_size = (Solver.maxiter + 1) * sizeof(double);
+	Eiter = (double *)malloc(Iter_size);
+	Hiter = (double *)malloc(Iter_size);
+
+	// feed
+	if (NFeed > 0) {
+		Feed_size = NFeed * (Solver.maxiter + 1) * sizeof(double);
+		VFeed = (double *)malloc(Feed_size);
+		IFeed = (double *)malloc(Feed_size);
+	}
+
+	// point
+	if (NPoint > 0) {
+		Point_size = (NPoint + 2) * (Solver.maxiter + 1) * sizeof(double);
+		VPoint = (double *)malloc(Point_size);
+	}
+	if ((NPoint > 0) && (NFreq1 > 0)) {
+		Spara_size = NPoint * NFreq1 * sizeof(d_complex_t);
+		Spara = (d_complex_t *)malloc(Spara_size);
+	}
+
+	// DFT factor
+	if (NFreq2 > 0) {
+		size = NFreq2 * (Solver.maxiter + 1) * sizeof(d_complex_t);
+		cEdft = (d_complex_t *)malloc(size);
+		cHdft = (d_complex_t *)malloc(size);
+		memset(cEdft, 0, size);
+		memset(cHdft, 0, size);
+
+		size = NFreq2 * sizeof(d_complex_t);
+		cFdft = (d_complex_t *)malloc(size);
+		memset(cFdft, 0, size);
+	}
+}
+
+
+// 材料 ID・VECTOR 用の係数・ABC (FDTD の時間更新だけが使う大きな配列)
+static void memalloc1_grid(void)
+{
+	size_t size, xsize, ysize, zsize;
+
 	// material ID
 	size = NN * sizeof(id_t);
 	iEx = (id_t *)malloc(size);
@@ -40,17 +94,6 @@ void memalloc1(void)
 	memset(iHx, 0, size);
 	memset(iHy, 0, size);
 	memset(iHz, 0, size);
-
-	// material factor
-	size = NMaterial * sizeof(real_t);
-	C1 = (real_t *)malloc(size);
-	C2 = (real_t *)malloc(size);
-	D1 = (real_t *)malloc(size);
-	D2 = (real_t *)malloc(size);
-	memset(C1, 0, size);
-	memset(C2, 0, size);
-	memset(D1, 0, size);
-	memset(D2, 0, size);
 
 	if (VECTOR) {
 		size = NN * sizeof(real_t);
@@ -134,40 +177,34 @@ void memalloc1(void)
 		memset(rPmlH, 0, size);
 		memset(rPml,  0, size);
 	}
+}
 
-	// iteration
-	Iter_size = (Solver.maxiter + 1) * sizeof(double);
-	Eiter = (double *)malloc(Iter_size);
-	Hiter = (double *)malloc(Iter_size);
 
-	// feed
+void memalloc1(void)
+{
+	memalloc1_table();
+	memalloc1_grid();
+}
+
+
+// BPM (obpm / obpm_cuda) 用。
+//   BPM は断面を 1 枚ずつ進めるので、FDTD の 3 次元配列 (E/H・材料 ID・ABC・near3d) は
+//   確保しない。near3d の無い状態 (cEx_r == NULL) は「全点 0」を表し、
+//   setup_farfield() と writeout() がそのまま 0 として扱う (obpm.out の内容は変わらない)。
+void memalloc_bpm(void)
+{
+	memalloc1_table();
+
+	// FDTD の時系列は計算しないので 0 のまま出力する
+	memset(Eiter, 0, Iter_size);
+	memset(Hiter, 0, Iter_size);
+	Niter = 0;
 	if (NFeed > 0) {
-		Feed_size = NFeed * (Solver.maxiter + 1) * sizeof(double);
-		VFeed = (double *)malloc(Feed_size);
-		IFeed = (double *)malloc(Feed_size);
+		memset(VFeed, 0, Feed_size);
+		memset(IFeed, 0, Feed_size);
 	}
-
-	// point
 	if (NPoint > 0) {
-		Point_size = (NPoint + 2) * (Solver.maxiter + 1) * sizeof(double);
-		VPoint = (double *)malloc(Point_size);
-	}
-	if ((NPoint > 0) && (NFreq1 > 0)) {
-		Spara_size = NPoint * NFreq1 * sizeof(d_complex_t);
-		Spara = (d_complex_t *)malloc(Spara_size);
-	}
-
-	// DFT factor
-	if (NFreq2 > 0) {
-		size = NFreq2 * (Solver.maxiter + 1) * sizeof(d_complex_t);
-		cEdft = (d_complex_t *)malloc(size);
-		cHdft = (d_complex_t *)malloc(size);
-		memset(cEdft, 0, size);
-		memset(cHdft, 0, size);
-
-		size = NFreq2 * sizeof(d_complex_t);
-		cFdft = (d_complex_t *)malloc(size);
-		memset(cFdft, 0, size);
+		memset(VPoint, 0, Point_size);
 	}
 }
 

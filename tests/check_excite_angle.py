@@ -8,7 +8,7 @@
   1. 中心の電界の向きが偏波角になる : Ey/Ex = tan(t)
   2. 対角線 y = x の鏡映で 30 度と 60 度の界が入れ替わる : Ex(30) = Ey(60)^T, Ey(30) = Ex(60)^T
   3. /modes は指定した 1 本だけを出力する
-また、縮退の無い楕円コアでは偏波角を無視して警告を出す (モードの偏波は構造で決まる)。
+また、縮退の無い楕円コアの 90 度では、neff が最大のモード (x 偏波) ではなく y 偏波の基本モードを使う。
 
 使い方:
   tests/check_excite_angle.py --bin <obpm> --ofd <vector_modes.ofd> [--workdir DIR]
@@ -64,7 +64,7 @@ def main():
         with h5py.File(os.path.join(d, "time_series_data.h5"), "r") as f:
             e = [f[f"/field/{k}_r"][()] + 1j * f[f"/field/{k}_i"][()] for k in ("Efinal", "Efinal_y")]
             nm = f["/modes/neff"].size
-        return e[0], e[1], nm, "polarization angle is ignored" in log
+        return e[0], e[1], nm, "*** warning" in log
 
     bad = 0
 
@@ -87,8 +87,9 @@ def main():
     (x30, y30), (x60, y60) = out[30][:2], out[60][:2]
     d = max(abs(abs(x30) - abs(y60.T)).max(), abs(abs(y30) - abs(x60.T)).max()) / abs(x30).max()
     check("30 / 60 度の鏡映", d < 1e-4, f"最大差 {d:.1e}")
-    warned = run("ellipse", 90, ellipse=True)[3]
-    check("楕円コア", warned, "偏波角を無視する警告")
+    ex, ey, _, warned = run("ellipse", 90, ellipse=True)
+    r = (abs(ey) ** 2).sum() / (abs(ex) ** 2 + abs(ey) ** 2).sum()
+    check("楕円コア 90", r > 0.95 and not warned, f"Ey の電力比 {r:.4f}, 警告 {'あり' if warned else 'なし'}")
     return 1 if bad else 0
 
 

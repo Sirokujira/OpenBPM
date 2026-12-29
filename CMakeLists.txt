@@ -382,8 +382,8 @@ if (WITH_CUDA)
 
             #add_executable(obpm_cuda ${CUDA_SOURCES} src/cuda_Main.cu)
             #add_executable(obpm_cuda ${CUDA_SOURCES} ${OBJECT_FILES} src/cuda_Main.cu)
-            # bpm/wabpm.cpp / bpm/modes.cpp はホスト側モード解析 (modes キーワード) 用
-            add_executable(obpm_cuda ${SOURCES2} ${CUDA_SOURCES} bpm/FDBPMpropagator.cu bpm/wabpm.cu bpm/wabpm.cpp bpm/modes.cpp bpm/vmodes.cpp src/cuda_Main.cu)
+            # bpm/wabpm.cpp / bpm/vmodes.cpp はホスト側モード解析 (modes キーワード) 用
+            add_executable(obpm_cuda ${SOURCES2} ${CUDA_SOURCES} bpm/FDBPMpropagator.cu bpm/wabpm.cu bpm/wabpm.cpp bpm/vmodes.cpp src/cuda_Main.cu)
             if(MSVC)
                 # MSVC の既定スタック 1MB では FDTD ループが不足する (CPU 版と同じ 16MB)
                 target_link_options(obpm_cuda PRIVATE /STACK:16777216)
@@ -525,7 +525,7 @@ else()
         if(MSVC)
             set_source_files_properties(bpm/FDBPMpropagator.c PROPERTIES LANGUAGE CXX)
         endif()
-        add_executable(obpm ${SOURCES} bpm/initfield.cpp bpm/FDBPMpropagator.c bpm/wabpm.cpp bpm/modes.cpp bpm/vmodes.cpp sol/solve_bpm.cpp src/sol_Main.cpp)
+        add_executable(obpm ${SOURCES} bpm/initfield.cpp bpm/FDBPMpropagator.c bpm/wabpm.cpp bpm/vmodes.cpp sol/solve_bpm.cpp src/sol_Main.cpp)
         #target_link_libraries(obpm glfw)
         #target_link_libraries(obpm OpenGL::GL)
 
@@ -537,7 +537,7 @@ else()
         if(OpenMP_C_FOUND)
             #target_link_libraries(obpm PRIVATE OpenMP::OpenMP_C m)
             # OpenMP_C だけだと -fopenmp が $<COMPILE_LANGUAGE:C> で守られるため、
-            # C++ ソース (sol/solve_bpm.cpp, bpm/wabpm.cpp, bpm/modes.cpp) に
+            # C++ ソース (sol/solve_bpm.cpp, bpm/wabpm.cpp, bpm/vmodes.cpp) に
             # -fopenmp が渡らない。さらに bpm/FDBPMpropagator.c の `#pragma omp for`
             # は solve_bpm.cpp 側の parallel 領域に束縛されるため、C++ 側が
             # OpenMP 無しだと orphaned となり BPM 全体が直列実行になる。
@@ -592,10 +592,10 @@ if (WITH_TESTS)
     enable_testing()
 
     add_executable(test_wabpm tests/test_wabpm.cpp bpm/wabpm.cpp)
-    add_executable(test_modes tests/test_modes.cpp bpm/modes.cpp bpm/wabpm.cpp)
-    add_executable(test_allset tests/test_allset.cpp bpm/modes.cpp bpm/wabpm.cpp)
+    add_executable(test_modes tests/test_modes.cpp bpm/vmodes.cpp bpm/wabpm.cpp)
+    add_executable(test_allset tests/test_allset.cpp bpm/vmodes.cpp bpm/wabpm.cpp)
     add_executable(test_pml tests/test_pml.cpp bpm/wabpm.cpp)
-    add_executable(test_fullvec tests/test_fullvec.cpp bpm/vmodes.cpp bpm/modes.cpp bpm/wabpm.cpp)
+    add_executable(test_fullvec tests/test_fullvec.cpp bpm/vmodes.cpp bpm/wabpm.cpp)
     # スカラー近軸カーネルは C (float _Complex) のため、テストも C で書く。
     # MSVC の C コンパイラは C99 _Complex を扱えないため、カーネル本体と同様に
     # C++ (std::complex<float>) としてコンパイルする (bpm_prototype.h が切替)
@@ -604,6 +604,7 @@ if (WITH_TESTS)
     endif()
     add_executable(test_fdbpm tests/test_fdbpm.c bpm/FDBPMpropagator.c)
     target_link_libraries(test_fdbpm PRIVATE ${MATH_LIB})
+    target_link_libraries(test_modes PRIVATE Eigen3::Eigen)
     target_link_libraries(test_allset PRIVATE Eigen3::Eigen)
     target_link_libraries(test_fullvec PRIVATE Eigen3::Eigen)
     foreach(t test_wabpm test_modes test_allset test_fdbpm test_pml test_fullvec)
@@ -704,7 +705,46 @@ if (WITH_TESTS)
                          "${CMAKE_SOURCE_DIR}/tests/check_input.py"
                          --bin $<TARGET_FILE:obpm>
                          --workdir "${CMAKE_BINARY_DIR}/input_test")
+
+        # 後処理 obpm_post : 電力比・ページ・壊れた obpm.out の扱い
+        add_test(NAME post_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_post.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --post $<TARGET_FILE:obpm_post>
+                         --workdir "${CMAKE_BINARY_DIR}/post_test")
+
+        # 近軸の吸収 : 弱い / 強い吸収と金属・高屈折率差の導波路を、理論値や固有値と比べる
+        add_test(NAME absorption_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_absorption.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/absorption_test")
+
+        # モードの選択 : 本数・順番・偏波・カットオフの判定を、固有値と比べる
+        add_test(NAME mode_select_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_mode_select.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/mode_select_test")
+
+        # 使用メモリ : z の段数に比例する FDTD 用の 3 次元配列を確保しないこと
+        add_test(NAME memory_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_memory.py"
+                         $<TARGET_FILE:obpm>)
+
+        # スレッド並列 : スレッド数に依らない結果と、待ち合わせで CPU を占有し続けないこと
+        add_test(NAME threads_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_threads.py"
+                         $<TARGET_FILE:obpm>)
     endif()
+
+    # 同時に動く他のプログラム (ctest -j を含む) とコアを取り合っても極端に遅くならないように、
+    # libgomp の待ち合わせの空回りを抑える (obpm 本体は limit_omp_spin() で自分で設定する)
+    get_property(OBPM_TESTS DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${OBPM_TESTS} PROPERTIES ENVIRONMENT "GOMP_SPINCOUNT=2000")
 endif()
 
 #custom viewer

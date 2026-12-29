@@ -159,6 +159,14 @@ def main():
             print(f"[{' OK ' if ok else 'FAIL'}] {name:16s} {sp}  {why}", flush=True)
             if ref is None:
                 break
+    # -p の値の抜け : 配列の外を読まずにエラーで終わる (終了コード 1)
+    if not args.ref_bin:
+        for opts in (["-p"], ["-p", "2", "1", "in.ofd"]):
+            r = subprocess.run(["mpirun", "--oversubscribe", "-n", "1", exe, *opts], cwd=args.work, env=env,
+                               capture_output=True, text=True, timeout=args.timeout)
+            ok = r.returncode == 1 and "invalid or missing value" in r.stdout
+            bad += not ok
+            print(f"[{' OK ' if ok else 'FAIL'}] 引数の誤り {' '.join(opts):16s} 終了コード {r.returncode}", flush=True)
     print(f"{'FAILED' if bad else 'PASSED'} : {bad} failure(s)")
     return 1 if bad else 0
 

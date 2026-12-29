@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """obpm_cuda を GPU 無しで実行し、CPU 版 obpm と数値を比較する (Linux + gcc 専用)
 
-  python3 tools/cuda_emu/run.py [--work <dir>] [--obpm bin/obpm] [--only <名前>] [入力.ofd ...]
+  python3 tools/cuda_emu/run.py [--work <dir>] [--obpm bin/obpm] [--only <名前>] [--asan] [入力.ofd ...]
   python3 tools/cuda_emu/run.py --mpi [--work <dir>] [--obpm bin/obpm_mpi]   # MPI 版 (FDTD)
 
 仕組み : .cu のカーネル起動 `k<<<g, b>>>(args)` を関数呼び出しに書き換え、CUDA ランタイムの
@@ -11,6 +11,9 @@
 
 --mpi では obpm_cuda_mpi を同じ方法でビルドし、obpm_mpi との比較を tools/check_mpi_ranks.py に
 任せる (領域分割を変えて実行する)。
+
+--asan は AddressSanitizer を付けてビルドし、ホスト・デバイスの配列外アクセスでその場で止める。
+未初期化の変数には、常に決まった値 (大きな負の数) を入れてビルドする。
 
 分かること   : CUDA 版の式・配列の添字・転送の向き・ホスト側の配線が CPU 版と一致するか、
                ホストからデバイスメモリへの直接アクセス、未初期化の読み出し
@@ -30,6 +33,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+ASAN = False
 
 CU = ["bpm/FDBPMpropagator.cu", "bpm/wabpm.cu", "src/cuda_Main.cu"] + [
     f"cuda/{n}.cu" for n in ("check_gpu", "cuda_memory", "info_gpu",
@@ -65,6 +69,21 @@ CASES = [
     ("fullvec_sym_angle90", SY, ("polarization", "launch"),
      ("polarization = full 90", "beam = 0.6e-6", "wideangle = 2", "tpa = 3 100"), 1e-5),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
+    # 縮退の無い矩形コア : y 偏波の基本モード、斜めの合成、neff が 2 番目のモードの excite。最後は y 偏波がカットオフ (警告)
+    ("fullvec_rect_y", FV, ("polarization", "geometry = 3"),
+     ("geometry = 3 1 -0.6e-6 0.6e-6 -0.3e-6 0.3e-6 0 20e-6", "polarization = full 90", "modes = 3"), 1e-6),
+    ("fullvec_rect_45", FV, ("polarization", "geometry = 3"),
+     ("geometry = 3 1 -0.6e-6 0.6e-6 -0.3e-6 0.3e-6 0 20e-6", "polarization = full 45"), 1e-6),
+    ("fullvec_tall_excite", FV, ("launch", "geometry = 3"),
+     ("geometry = 3 1 -0.3e-6 0.3e-6 -0.6e-6 0.6e-6 0 20e-6", "modes = 1 excite"), 1e-6),
+    # y 偏波の基本モードが 9 番目以降 (目標の近くを直接解く経路)
+    ("fullvec_wide_90", FB, ("xmesh", "ymesh", "beam", "refindex"),
+     ("xmesh = -4e-6 40 4e-6", "ymesh = -0.6e-6 24 0.6e-6", "material = 1 12.1104 0 1 0",
+      "geometry = 4 1 -3.5e-6 3.5e-6 -0.11e-6 0.11e-6 -1 1", "refindex = 2.2", "polarization = full 90", "launch = mode 0"), 1e-6),
+    ("paraxial_pml_mode", FB, ("xmesh", "ymesh", "beam"),     # モードが pml に届くときの警告
+     ("xmesh = -7e-6 30 7e-6", "ymesh = -7e-6 30 7e-6", "launch = mode 0", "pml = 2e-6"), 1e-4),
+    ("fullvec_cutoff_45", FV, ("polarization", "geometry = 3"),
+     ("geometry = 3 1 -0.6e-6 0.6e-6 -0.1e-6 0.1e-6 0 20e-6", "polarization = full 45"), 1e-6),
     ("semivec_modes", VM, ("polarization",), ("polarization = x",), 1e-6),
     ("semivec_wa2_evdamp", FV, ("polarization",),
      ("polarization = x", "wideangle = 2", "evdamp = 0.05"), 1e-5),
@@ -73,14 +92,36 @@ CASES = [
     ("dispersive_sweep", DR, (), (), 1e-4),
     ("paraxial_scalar", FB, (), (), 1e-4),
     ("paraxial_pml", FB, (), ("pml = 3e-6", "beamtilt = 40"), 1e-4),
+    ("paraxial_pml_anti", FB, ("xmesh", "beam"),
+     ("xmesh = 0 30 15e-6", "beam = 4e-6 5e-6 0", "symmetry = x anti", "pml = 3e-6"), 1e-4),
     ("paraxial_frames", FB, (), ("frames = 5 complex",), 1e-4),
     ("paraxial_tpa_sweep", FB, (), ("tpa = 3 1e4", "powersweep = 1 1000 3 log"), 1e-4),
+    # 高次モードの励振 (縮退した LP11 の向き)
+    ("paraxial_lp11", FB, ("geometry = 3",),
+     ("geometry = 3 13 -10e-6 10e-6 -10e-6 10e-6 0 100e-6", "launch = mode 0 1", "modes = 3"), 1e-4),
     ("paraxial_modes_bend", FB, (), ("modes = 2 excite", "bend = 5e-3"), 1e-4),
     ("paraxial_taper_twist", FB, (), ("twist = 1e4", "taper = 0.9"), 1e-4),
     ("paraxial_sym_taper_tpa", FB, (),
      ("symmetry = x anti", "symmetry = y sym", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
     ("scalar_wa_sym_taper_tpa", FB, (),
      ("symmetry = x anti", "wideangle = 1", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
+    # ビームの中心は feed の座標そのもの (格子点に丸めない)。1 点の掃引と、無効な load
+    ("paraxial_feed_offset", FB, ("feed",),
+     ("feed = X 0.33e-6 -0.71e-6 0 1 0 0", "wlsweep = 1", "load = Z 0 0 2e-6 R 50"), 1e-4),
+    # 近軸の吸収 : 弱い損失、金属 (1 ステップで界が消える)、mm 級の領域の端部吸収体
+    ("paraxial_weak_loss", FB, ("material", "refindex"),
+     ("material = 1 2.085136 1e-3 1 0", "material = 1 2.1025 2e-3 1 0", "refindex = 1.45"), 1e-4),
+    ("paraxial_metal", FB, (),
+     ("material = 1 1 2e6 1 0", "geometry = 4 1 9e-6 1 -1 1 -1 1"), 1e-4),
+    ("paraxial_mm", FB, ("xmesh", "ymesh", "beam", "refindex"),
+     ("xmesh = -5e-3 60 5e-3", "ymesh = -5e-3 60 5e-3", "beam = 1e-3", "refindex = 1"), 1e-4),
+    # z で変わる構造 (途中で切れるコア)。屈折率は変わったスライスだけ GPU へ送る
+    ("paraxial_z_varying", FB, ("geometry = 3",),
+     ("geometry = 3 13 -4.1e-6 4.1e-6 -4.1e-6 4.1e-6 0 10e-6",
+      "geometry = 3 13 -4.1e-6 4.1e-6 -4.1e-6 4.1e-6 20e-6 100e-6"), 1e-4),
+    # 1 セルしかない軸 (補間が配列の外を読まない)
+    ("paraxial_1cell_taper_tpa", FB, ("ymesh",),
+     ("ymesh = -15e-6 1 15e-6", "taper = 0.8", "tpa = 3 1e4"), 1e-4),
 ]
 
 
@@ -110,7 +151,7 @@ def build(work, mpi=False):
     if mpi:
         cu = cmake_list("CUDA_SOURCES2", r"cuda/\S+\.cu") + ["src/cuda_mpi_Main.cu"] + sorted(
             "cuda_mpi/" + f for f in os.listdir(os.path.join(ROOT, "cuda_mpi")) if f.endswith(".cu"))
-    obj = os.path.join(work, "obj_mpi" if mpi else "obj")
+    obj = os.path.join(work, ("obj_mpi" if mpi else "obj") + ("_asan" if ASAN else ""))
     os.makedirs(obj, exist_ok=True)
     launch = re.compile(r"(\w+)\s*<<<(.+?)>>>\s*\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)\s*;")
     emu = f"-D__CUDACC__ -D__NVCC__ -include {HERE}/emu_cuda.h"
@@ -136,7 +177,7 @@ def build(work, mpi=False):
         csrc += cmake_list("MPI_SOURCES2", r"mpi/\S+\.c")
     else:
         jobs += [("g++ -std=c++17", os.path.join(ROOT, f))
-                 for f in ("bpm/wabpm.cpp", "bpm/modes.cpp", "bpm/vmodes.cpp")]
+                 for f in ("bpm/wabpm.cpp", "bpm/vmodes.cpp")]
     jobs += [("gcc -std=gnu99", os.path.join(ROOT, f)) for f in csrc]
     jobs.append(("g++ -std=c++17", os.path.join(HERE, "emu.cpp")))
     h5 = pkg(["hdf5-serial", "hdf5"], ["-I/usr/include/hdf5/serial",
@@ -149,17 +190,23 @@ def build(work, mpi=False):
     # 模擬用ヘッダ (thrust/complex.h, cuComplex.h) を本物より先に見つけさせる
     inc = [f"-I{HERE}", f"-I{ROOT}/include", f"-I{ROOT}/cuda"] + [a for a in h5 if a.startswith(("-I", "-D"))] + eig
 
+    # 未初期化の変数に決まった値 (大きな負の数) を入れて、偶然動くのを防ぐ (GCC 12 以降)
+    pat = "-ftrivial-auto-var-init=pattern"
+    chk = [pat] if sh(["g++", pat, "-x", "c++", "-c", "/dev/null", "-o", os.devnull]).returncode == 0 else []
+    if ASAN:
+        chk += ["-fsanitize=address", "-g"]
+
     def cc(job):
         o = os.path.join(obj, os.path.basename(job[1]) + ".o")
-        r = sh(job[0].split() + ["-O2", "-w", "-fopenmp"] + inc + ["-c", job[1], "-o", o])
+        r = sh(job[0].split() + ["-O2", "-w", "-fopenmp"] + chk + inc + ["-c", job[1], "-o", o])
         return o, r.stderr if r.returncode else ""
 
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         res = list(ex.map(cc, jobs))
     err = "".join(e for _, e in res)
-    exe = os.path.join(work, "obpm_mpi_emu" if mpi else "obpm_emu")
+    exe = os.path.join(work, ("obpm_mpi_emu" if mpi else "obpm_emu") + ("_asan" if ASAN else ""))
     if not err:
-        r = sh(["g++", "-fopenmp"] + [o for o, _ in res] + ["-o", exe]
+        r = sh(["g++", "-fopenmp"] + (["-fsanitize=address"] if ASAN else []) + [o for o, _ in res] + ["-o", exe]
                + [a for a in h5 if a.startswith(("-L", "-l", "-W"))] + ["-lm"])
         err = r.stderr if r.returncode else ""
     if err:
@@ -198,8 +245,9 @@ def compare(pa, pb):
             x, y = a[k][()].astype(float), b[k][()].astype(float)
             if x.shape != y.shape:
                 return float("inf"), "形状: " + k, 0
-            # ビーム中心は 0 付近の値になるので、座標の大きさ (um) を尺度にする
-            ref = max(np.abs(x).max(), 1e-6 if "centroid" in k else 1e-300)
+            # 対称性で 0 になる量は丸めの残りしか入らず、比を取ると CPU の違いだけで不一致になるので、尺度に下限を設ける。
+            # ビーム中心は座標の大きさ (um)、モードとの重なり (0 〜 1) は 1e-6 (許容値 1e-6 なら 1e-12 の差まで検出する)
+            ref = max(np.abs(x).max(), 1e-6 if ("centroid" in k or "overlap" in k) else 1e-300)
             d = float(np.abs(x - y).max() / ref)
             n += 1
             if np.isnan(d):      # NaN は後続の値で上書きされないよう無限大として扱う
@@ -218,6 +266,10 @@ def compare(pa, pb):
             t = [np.loadtxt(x, delimiter=",", skiprows=1, ndmin=2) if os.path.exists(x) else np.zeros((0, 0))
                  for x in f]
             vals.append((csv, *t))
+    # 警告 (偏波・カットオフ・端に届くモードなど) も同じ条件で出ること
+    warn = [set(re.findall(r"^\*\*\* warning.*", open(os.path.join(d, "obpm.log"), encoding="utf-8").read(), re.M)) for d in dirs]
+    if warn[0] != warn[1]:
+        return float("inf"), "警告が違う: " + " / ".join(sorted(warn[0] ^ warn[1])), n
     for key, x, y in vals:
         if x.shape != y.shape:
             return float("inf"), f"{key} (形が違う)", n
@@ -233,8 +285,11 @@ def main():
     ap.add_argument("--obpm", help="比較する CPU 版 (既定 bin/obpm、--mpi では bin/obpm_mpi)")
     ap.add_argument("--mpi", action="store_true", help="MPI 版 (obpm_cuda_mpi) を obpm_mpi と比較する")
     ap.add_argument("--only", default="", help="この文字列を名前に含むケースだけ実行する")
+    ap.add_argument("--asan", action="store_true", help="AddressSanitizer 付きでビルドする")
     ap.add_argument("inputs", nargs="*")
     args = ap.parse_args()
+    global ASAN
+    ASAN = args.asan
     work = os.path.abspath(args.work)
     obpm = os.path.abspath(args.obpm or os.path.join(ROOT, "bin", "obpm_mpi" if args.mpi else "obpm"))
     emu = build(work, args.mpi)
@@ -244,7 +299,7 @@ def main():
                                 "--bin", emu, "--ref-bin", obpm, "--work", os.path.join(work, "case_mpi")])
     cases = ([(os.path.splitext(os.path.basename(p))[0], p, None, None, 1e-4) for p in args.inputs]
              or [c for c in CASES if args.only in c[0]])
-    env = dict(os.environ, OMP_NUM_THREADS="1")
+    env = dict(os.environ, OMP_NUM_THREADS="1", ASAN_OPTIONS="detect_leaks=0:use_sigaltstack=0")
 
     def one(case):
         d = os.path.join(work, "case", case[0])

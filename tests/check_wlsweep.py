@@ -137,6 +137,17 @@ def main():
                   "(波長ごとの再設定に取りこぼしがあります)")
             failures += 1
 
+    # --- 3) 1 点だけの掃引も spectrum.csv を書く (前回の結果が残らない) ---
+    one = [line if not line.startswith("frequency2") else
+           f"frequency2 = {rows[0][1]:.10e} {rows[0][1]:.10e} 0" for line in src]
+    with open(os.path.join(tmp, "one.ofd"), "w", encoding="utf-8") as f:
+        f.write("\n".join(one) + "\n")
+    run_solver(binary, os.path.join(tmp, "one.ofd"), tmp)
+    got = read_spectrum(spec_path)
+    ok = len(got) == 1 and got[0] == rows[0]
+    print(f"{'OK' if ok else 'FAIL'}: 1 点の掃引 {got} (全体の掃引の先頭 {rows[0]})")
+    failures += not ok
+
     print("=== %s (%d failure(s)) ===" % ("PASSED" if failures == 0 else "FAILED", failures))
     return 1 if failures else 0
 

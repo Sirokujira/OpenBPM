@@ -55,6 +55,8 @@
 #include "bpm/bpm_prototype.h"
 
 float sqrf(float x) {return x*x;}
+// |E|^2 (倍精度 : 界が小さくても 0 に丸まらない)
+static double normsqr(floatcomplex e) {return (double)CREALF(e)*CREALF(e) + (double)CIMAGF(e)*CIMAGF(e);}
 
 // PML (複素座標伸長) 使用時の面ごとの ADI 係数。
 // P->pml* が NULL (PML 無効) なら ax/ay をそのまま返すので従来とビット一致。
@@ -69,6 +71,30 @@ static inline floatcomplex aym_of(struct parameters *P, long iy) {
 }
 static inline floatcomplex ayp_of(struct parameters *P, long iy) {
   return P->pmlyp? P->ay*P->pmlyp[iy]: P->ay;
+}
+
+// PML 使用時の三重対角解法。E : 行の先頭、s : 隣の要素までの間隔。係数は倍精度 (bpm_pml_pivots)
+static void pml_solve(floatcomplex *E, long s, long n, floatcomplex a, const floatcomplex *gp,
+                      const double *w, const double *r) {
+  double er = 0, ei = 0;
+  for(long i = 0; i < n; i++) {
+    const double tr = CREALF(E[i*s]) - (w[2*i]*er - w[2*i+1]*ei);
+    const double ti = CIMAGF(E[i*s]) - (w[2*i]*ei + w[2*i+1]*er);
+    er = tr;
+    ei = ti;
+    E[i*s] = (float)er + (float)ei*I;
+  }
+  for(long i = n-1; i >= 0; i--) {
+    double tr = CREALF(E[i*s]), ti = CIMAGF(E[i*s]);
+    if(i < n-1) {
+      const floatcomplex ap = a*gp[i];
+      tr += CREALF(ap)*er - CIMAGF(ap)*ei;
+      ti += CREALF(ap)*ei + CIMAGF(ap)*er;
+    }
+    er = tr*r[2*i] - ti*r[2*i+1];
+    ei = tr*r[2*i+1] + ti*r[2*i];
+    E[i*s] = (float)er + (float)ei*I;
+  }
 }
 
 // #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 600
@@ -123,6 +149,10 @@ void substep1b(struct parameters *P_global) {
   long threadNum = 0;
   #endif
   for(iy=0; iy<P->Ny; iy++) {
+    if(P->pmlxm) {
+      pml_solve(&P->E2[iy*P->Nx], 1, P->Nx, P->ax, P->pmlxp, P->pmlxw, P->pmlxr);
+      continue;
+    }
     // Thomson algorithm, sweeps up from 0 to Nx-1 and then down from Nx-1 to 0:
     // Algorithm is taken from https://en.wikipedia.org/wiki/Tridiagonal_matrix_algorithm
     for(ix=0; ix<P->Nx; ix++) {
@@ -170,7 +200,7 @@ void substep2a(struct parameters *P_global) {
 
 void substep2b(struct parameters *P_global) {
   // Implicit part of substep 2 out of 2
-  float EfieldPowerThread = 0.0f;
+  double EfieldPowerThread = 0;  // 単精度で足すと、セル数が多いとき電力を小さく見積もる
   struct parameters *P = P_global;
   bool xAntiSymm = P->xSymmetry == 2;
   long i,ix,iy;
@@ -185,6 +215,11 @@ void substep2b(struct parameters *P_global) {
   long threadNum = 0;
   #endif
   for(ix=0; ix<P->Nx; ix++) {
+    if(P->pmlxm) {
+      pml_solve(&P->E2[ix], P->Nx, P->Ny, P->ay, P->pmlyp, P->pmlyw, P->pmlyr);
+      for(iy=P->Ny-1; iy>=0; iy--) EfieldPowerThread += normsqr(P->E2[ix + iy*P->Nx]);
+      continue;
+    }
     for(iy=0; iy<P->Ny; iy++) {
       long ib = iy + threadNum*P->Ny;
       if     (iy == 0 && xAntiSymm) P->b[ib] = 1.0f + aym_of(P,iy)*2.0f + ayp_of(P,iy);
@@ -204,7 +239,7 @@ void substep2b(struct parameters *P_global) {
       long ib = iy + threadNum*P->Ny;
       i = ix + iy*P->Nx;
       P->E2[i] = (P->E2[i] + (iy == P->Ny-1? 0: ayp_of(P,iy)*P->E2[i+P->Nx]))/P->b[ib];
-      EfieldPowerThread += sqrf(CREALF(P->E2[i])) + sqrf(CIMAGF(P->E2[i]));
+      EfieldPowerThread += normsqr(P->E2[i]);
     }
   }
   // 集約は「スレッド番号順」に行う (決定性の確保)。
@@ -224,7 +259,7 @@ void substep2b(struct parameters *P_global) {
 }
 
 void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
-  float precisePowerDiffThread = 0.0f;
+  double powerBeforeThread = 0, powerAfterThread = 0;
   #ifdef _OPENMP
   long threadNum = omp_get_thread_num();
   #else
@@ -236,7 +271,7 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   // PML の吸収をそのまま打ち消してしまい、境界で反射したのと同じ結果になる)。
   // TPA で precisePower を同率で減らしているのと同じ理由。
   if(P->pmlxm) P->precisePower = P->EfieldPower;
-  float fieldCorrection = sqrtf((float)P->precisePower/P->EfieldPower);
+  float fieldCorrection = (P->EfieldPower != 0) ? (float)sqrt(P->precisePower/P->EfieldPower) : 0.0f;
   float cosvalue = cosf(-P->twistPerStep*iz); // Minus is because we go from the rotated frame to the source frame
   float sinvalue = sinf(-P->twistPerStep*iz);
   // 座標原点のセル番号 : 領域中心。対称境界がある軸では鏡像面 (セル 0 の外側の面)
@@ -244,7 +279,7 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   const float iy0 = (P->xSymmetry == 0) ? (P->Ny - 1)/2.0f : -0.5f;
   float scaling = 1/(1 - P->taperPerStep*iz); // Take reciprocal because we go from scaled frame to unscaled frame
   #ifdef _OPENMP // 2
-  // 集約 (precisePowerDiffThread) に寄与するため schedule(static) にする
+  // 集約 (powerBeforeThread, powerAfterThread) に寄与するため schedule(static) にする
   // (理由は substep2b のコメントを参照)
   #pragma omp for schedule(static)
   #endif // 2
@@ -261,12 +296,14 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
       float iy_src = MIN(MAX(0.0f,y_src/P->dy + iy0),(P->Ny - 1)*(1-FLT_EPSILON));
       long ix_low = (long)FLOORF(ix_src);
       long iy_low = (long)FLOORF(iy_src);
+      long ix_high = MIN(ix_low + 1,P->Nx - 1);  // 1 セルしかない軸で配列の外を読まない
+      long iy_high = MIN(iy_low + 1,P->Ny - 1);
       float ix_frac = ix_src - FLOORF(ix_src);
       float iy_frac = iy_src - FLOORF(iy_src);
       n = P->n_in[ix_low     + P->Nx*(iy_low    )]*(1 - ix_frac)*(1 - iy_frac) + 
-          P->n_in[ix_low + 1 + P->Nx*(iy_low    )]*(    ix_frac)*(1 - iy_frac) +
-          P->n_in[ix_low     + P->Nx*(iy_low + 1)]*(1 - ix_frac)*(    iy_frac) + 
-          P->n_in[ix_low + 1 + P->Nx*(iy_low + 1)]*(    ix_frac)*(    iy_frac); // Bilinear interpolation
+          P->n_in[ix_high    + P->Nx*(iy_low    )]*(    ix_frac)*(1 - iy_frac) +
+          P->n_in[ix_low     + P->Nx*(iy_high   )]*(1 - ix_frac)*(    iy_frac) +
+          P->n_in[ix_high    + P->Nx*(iy_high   )]*(    ix_frac)*(    iy_frac); // Bilinear interpolation
     } else if(P->Nz_n == 1) { // 2D RIP
       n = P->n_in[i];
     } else { // 3D RIP
@@ -281,11 +318,29 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
     }
     if(iz == P->iz_end-1) P->n_out[i] = n;
     float n_bend = CREALF(n)*(1-(sqrf(CREALF(n))*(x*P->cosBendDirection+y*P->sinBendDirection)/2/P->RoC*P->rho_e))*exp((x*P->cosBendDirection+y*P->sinBendDirection)/P->RoC);
-    floatcomplex a = P->multiplier[i]*CEXPF(P->d*(CIMAGF(n) + (sqrf(n_bend) - sqrf(P->n_0))*I/(2*P->n_0))); // Multiplier includes only the edge absorber
-    P->E2[i] *= fieldCorrection*a;
-    float anormsqr = sqrf(CREALF(a)) + sqrf(CIMAGF(a));
-    if(anormsqr > 1 - 10*FLT_EPSILON && anormsqr < 1 + 10*FLT_EPSILON) anormsqr = 1; // To avoid accumulating power discrepancies due to rounding errors
-    precisePowerDiffThread += (sqrf(CREALF(P->E2[i])) + sqrf(CIMAGF(P->E2[i])))*(1 - 1/anormsqr);
+    // 近軸方程式 dE/dz = -i*k0*(n^2 - n_0^2)/(2*n_0)*E に複素屈折率 n - i*ni を入れた式 (wabpm と同じ)。
+    //   位相 : n^2 - ni^2 - n_0^2、吸収 : n*ni/n_0
+    // 上流 BPM-Matlab は弱導波を仮定し、位相の ni^2 を省き、吸収を ni としている。金属では界が深く入り、
+    // 屈折率差の大きい導波路では吸収が neff/n 倍になる
+    float ni = CIMAGF(n);
+    float loss = (ni != 0) ? n_bend*ni/P->n_0 : 0.0f;
+    floatcomplex a = P->multiplier[i]*CEXPF(P->d*(loss + (sqrf(n_bend) - sqrf(ni) - sqrf(P->n_0))*I/(2*P->n_0))); // Multiplier includes only the edge absorber
+    // 吸収の前後の電力。減衰率は倍精度で別に求める (|a|^2 は単精度なので、弱い吸収では 1 に丸まり、
+    // 強い吸収では 0 になる)
+    double e2 = normsqr(P->E2[i]);
+    double mult = P->multiplier[i];
+    powerBeforeThread += e2;
+    powerAfterThread += ((loss != 0) || (mult != 1)) ? e2*mult*mult*exp(2.0*P->d*loss) : e2;
+    if(P->pmlxm) {
+      // PML 使用時は電力を補正しないので、毎ステップ同じ値の因子を倍精度で掛ける (丸めが溜まるのを防ぐ)
+      const double ph = P->d*((double)n_bend*n_bend - (double)ni*ni - (double)P->n_0*P->n_0)/(2.0*P->n_0);
+      const double am = mult*exp((double)P->d*loss);
+      const double c = am*cos(ph), s = am*sin(ph);
+      const double er = CREALF(P->E2[i]), ei = CIMAGF(P->E2[i]);
+      P->E2[i] = (float)(er*c - ei*s) + (float)(er*s + ei*c)*I;
+    } else {
+      P->E2[i] *= fieldCorrection*a;
+    }
   }
 
   // 集約は「スレッド番号順」に行う (決定性の確保)。
@@ -296,17 +351,23 @@ void applyMultiplier(struct parameters *P_global, long iz, struct debug *D) {
   #ifdef _OPENMP // 2
   for(int t = 0; t < omp_get_num_threads(); t++) {
     #pragma omp barrier
-    if(threadNum == t) P->precisePowerDiff += precisePowerDiffThread;
+    if(threadNum == t) {
+      P->powerBefore += powerBeforeThread;
+      P->powerAfter  += powerAfterThread;
+    }
   }
   #pragma omp barrier
   #else // 2
-  P->precisePowerDiff += precisePowerDiffThread;
+  P->powerBefore += powerBeforeThread;
+  P->powerAfter  += powerAfterThread;
   #endif // 2
 }
 
 void updatePrecisePower(struct parameters *P) {
-P->precisePower += P->precisePowerDiff;
-P->precisePowerDiff = 0;
+// 吸収の前後の電力の比を掛ける (吸収が無ければ比は 1)
+if(P->powerBefore != 0) P->precisePower *= P->powerAfter/P->powerBefore;
+P->powerBefore = 0;
+P->powerAfter = 0;
 }
 
 void swapEPointers(struct parameters *P, long iz) {
@@ -366,7 +427,8 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, mxArray const *prhs[]) {
   
   bool ctrlc_caught = false;      // Has a ctrl+c been passed from MATLAB?
   P->EfieldPower = 0;
-  P->precisePowerDiff = 0;
+  P->powerBefore = 0;
+  P->powerAfter = 0;
   #ifdef __NVCC__
   int temp, nBlocks; gpuErrchk(cudaOccupancyMaxPotentialBlockSize(&nBlocks,&temp,&substep1a,0,0));
   dim3 blockDims(TILE_DIM,TILE_DIM,1);

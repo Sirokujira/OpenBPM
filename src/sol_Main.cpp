@@ -15,6 +15,8 @@ static void error_check(int, int);
 
 int main(int argc, char *argv[])
 {
+	limit_omp_spin(argv);   // OpenMP の待ち方の設定 (最初に呼ぶ)
+
 	const char prog[] = "(CPU+OpenMP)";
 	const char errfmt[] = "*** file %s open error.\n";
 	char str[BUFSIZ];
@@ -31,8 +33,8 @@ int main(int argc, char *argv[])
 	int nthread = 1;
 	int prompt = 0;
 	int fdtd_out = 1;  // -no-fdtd-out 指定時は FDTD 形式の obpm.out (BPM ではほぼゼロの大容量) を書かない
-	char fn_in[BUFSIZ] = "";
-	char fn_out[BUFSIZ] = "obpm.out";
+	char fn_in[PATHSIZE] = "";
+	char fn_out[PATHSIZE] = "obpm.out";
 	args(argc, argv, &nthread, &prompt, &fdtd_out, fn_in, fn_out);
 	strcpy(InputPath, fn_in);   // ripfile の相対パス解決に使用
 	UniformMesh = 1;            // BPM は等間隔格子で解く
@@ -93,12 +95,9 @@ int main(int argc, char *argv[])
 
 	// setup
 	setupSize(1, 1, 1, 0);
-	setupABCsize();
-	memalloc1();
-	memalloc2();
-	memalloc3();
-	// BPM は FDTD の時間更新を行わないため、FDTD 専用のセットアップ
+	// BPM は FDTD の時間更新を行わないため、FDTD の 3 次元配列の確保と専用のセットアップ
 	// (Yee 格子の材料 ID / 分散テーブル / ABC 係数) は行わない
+	memalloc_bpm();
 	setup_bpm();
 
 	// monitor
@@ -170,6 +169,14 @@ int main(int argc, char *argv[])
 }
 
 
+// 値の誤り・抜け : 使い方を表示して終了する
+static void bad_option(const char opt[], const char usage[])
+{
+	printf("*** invalid or missing value : %s\n%s\n", opt, usage);
+	exit(1);
+}
+
+
 static void args(int argc, char *argv[],
 	int *nthread, int *prompt, int *fdtd_out, char fn_in[], char fn_out[])
 {
@@ -183,13 +190,10 @@ static void args(int argc, char *argv[],
 	while (--argc) {
 		++argv;
 		if (!strcmp(*argv, "-n")) {
-			if (--argc) {
-				*nthread = atoi(*++argv);
-				if (*nthread < 1) *nthread = 1;
+			if ((--argc == 0) || arg_int(*++argv, nthread)) {
+				bad_option("-n", usage);
 			}
-			else {
-				break;
-			}
+			if (*nthread < 1) *nthread = 1;
 		}
 		else if (!strcmp(*argv, "-no-vector")) {
 			VECTOR = 0;
@@ -204,11 +208,9 @@ static void args(int argc, char *argv[],
 			*fdtd_out = 0;
 		}
 		else if (!strcmp(*argv, "-out")) {
-			if (--argc == 0) {
-				printf("%s\n", usage);
-				exit(1);
+			if ((--argc == 0) || arg_path(*++argv, fn_out, PATHSIZE)) {
+				bad_option("-out", usage);
 			}
-			strcpy(fn_out, *++argv);
 		}
 		else if (!strcmp(*argv, "--help")) {
 			printf("%s\n", usage);
@@ -222,7 +224,9 @@ static void args(int argc, char *argv[],
 			printf("*** warning : unknown option %s is ignored.\n", *argv);
 		}
 		else {
-			strcpy(fn_in, *argv);
+			if (arg_path(*argv, fn_in, PATHSIZE)) {
+				bad_option("<datafile>", usage);
+			}
 		}
 	}
 }

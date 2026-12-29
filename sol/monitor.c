@@ -112,6 +112,25 @@ static void memory_size(int *cpu, int *gpu)
 {
 	int64_t mem = 0;
 
+	// BPM (obpm / obpm_cuda) : 断面を 1 枚ずつ進めるので FDTD の 3 次元配列は持たない
+	if (UniformMesh) {
+		const int64_t nxy = (int64_t)Nx * Ny;
+		const int ncomp = (BPM.pol == 3) ? 2 : 1;
+		mem += nxy * 9 * (2 * sizeof(float));             // 電界・屈折率の断面 (単精度)
+		if (BPM.pol || BPM.wideangle || (BPM.evdamp > 0)) {
+			// 拡張パス (倍精度)。反復法と補正で作業用の断面が増える
+			const int nwork = ((BPM.wideangle == 2) || (BPM.evdamp > 0) || (ncomp == 2)) ? 12 : 4;
+			mem += nxy * ncomp * nwork * (2 * sizeof(double));
+		}
+		int64_t rec = ((int64_t)Nx + Ny) * Nz * sizeof(float);   // Ixz, Iyz
+		if (BPM.frames > 0) {
+			rec += nxy * ((Nz - 1) / BPM.frames + 1) * (BPM.framesComplex ? 3 : 1) * sizeof(float);
+		}
+		*cpu = (int)((mem + rec) / 1024 / 1024) + 1;
+		*gpu = (int)(mem / 1024 / 1024) + 1;
+		return;
+	}
+
 	mem += 6 * NN * sizeof(real_t);        // Ex, Ey, Ez, Hx, Hy, Hz
 	mem += 6 * NN * sizeof(id_t);          // iEx, iEy, iEz, iHx, iHy, iHz
 
@@ -127,7 +146,7 @@ static void memory_size(int *cpu, int *gpu)
 	}
 
 	// cEx, cEy, cEz, cHx, cHy, cHz
-	int64_t cpu_mem = mem + NFreq2 * Nx * Ny * Nz * 12 * sizeof(float);
+	int64_t cpu_mem = mem + (int64_t)NFreq2 * Nx * Ny * Nz * 12 * sizeof(float);
 	int64_t gpu_mem = mem + NFreq2 * NN * 12 * sizeof(float);
 
 	*cpu = (int)(cpu_mem / 1024 / 1024) + 1;
@@ -138,5 +157,5 @@ static void memory_size(int *cpu, int *gpu)
 // output filesize [MB]
 static int output_size(void)
 {
-	return (int)(NFreq2 * Nx * Ny * Nz * 12 * sizeof(float) / 1024 / 1024) + 1;
+	return (int)((int64_t)NFreq2 * Nx * Ny * Nz * 12 * sizeof(float) / 1024 / 1024) + 1;
 }

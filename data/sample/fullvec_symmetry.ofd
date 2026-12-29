@@ -13,7 +13,7 @@
 #   symmetry = x anti + symmetry = y sym  : TM01, HE21
 #
 # 期待される物理 (全領域の fullvec_nanowire.ofd と同じ値) :
-#   launch の neff = 1.179163 (厳密解 1.176447)、z_end の Ey の電力比 = 1.064e-2 (厳密 1.055e-2)、
+#   launch の neff = 1.179144 (厳密解 1.176447)、z_end の Ey の電力比 = 1.064e-2 (厳密 1.055e-2)、
 #   モード励振なので出力電力 / 入力 = 1.000 (feed 電圧^2 は計算領域内の電力)
 OpenBPM 2 2
 title = full-vector BPM with symmetry boundaries (quarter domain)

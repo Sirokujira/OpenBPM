@@ -79,6 +79,7 @@ extern "C" {
 #define IHY(i,j,k) iHy[NA(i,j,k)]
 #define IHZ(i,j,k) iHz[NA(i,j,k)]
 
+#define PATHSIZE 4096    // ファイル名の最大長 (BUFSIZ は MSVC では 512 しかない)
 #define LINESIZE 16384   // 入力ファイル 1 行の最大長 (BUFSIZ は MSVC では 512 しかない)
 #define MAX(x,y) ((x) > (y) ? (x) : (y))
 #define MIN(x,y) ((x) < (y) ? (x) : (y))
@@ -247,6 +248,7 @@ EXTERN struct {
 	int    wideangle;         // 0 = paraxial, 1 = wide-angle Pade(1,1) (ADI split), 2 = Pade(1,1) unsplit
 	double evdamp;            // evanescent-wave damping coefficient (dimensionless, 0 = off)
 	double tiltx, tilty;      // beam tilt angle [deg]
+	double feedx, feedy;     // position of feed #1 [m] (default beam center)
 	int    frames;            // |E(x,y)|^2 snapshot interval [z-steps] (0 = off)
 	int    framesComplex;     // 1 = also record complex field (frames_r/frames_i)
 	int    nmodes;            // number of modes to solve at input plane (0 = off)
@@ -276,7 +278,8 @@ typedef struct {
 EXTERN int          VECTOR;                  // 0=no-vector, 1=vector
 
 EXTERN char         Title[256];              // title
-EXTERN char         InputPath[1024];         // 入力 .ofd のパス (ripfile の相対解決用)
+EXTERN int          NLoad;                   // load の行数 (R / C / L。BPM では無視して警告する)
+EXTERN char         InputPath[PATHSIZE];     // 入力 .ofd のパス (ripfile の相対解決用)
 EXTERN char         InputWarn[4096];         // 入力の警告 (input_data が画面にも出す。main がログへ書く)
 EXTERN int          UniformMesh;             // 1 : 不均一メッシュを等間隔に置き直す (BPM 用。input_data の前に設定, 既定 0)
 EXTERN double       MeshRange[3][2];         // 置き直した軸の元のセル幅 [最小, 最大] (x/y/z。0 = 置き直していない)

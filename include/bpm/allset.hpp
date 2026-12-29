@@ -165,9 +165,9 @@ P_Struct modeSuperposition(P_Struct P, vector<int> modeIdxs, vector<float> coeff
     return P;
 }
 
-// 導波モードを実効屈折率の降順で求める (虚軸伝搬法, bpm/modes.cpp)
+// 導波モードを実効屈折率の降順で求める (bpm/vmodes.cpp)
 // P.n.n は field(ix, iy) 配置 (行 = x, 列 = y) の実屈折率分布。
-// 使用時は bpm/modes.cpp と bpm/wabpm.cpp をリンクすること。
+// 使用時は bpm/vmodes.cpp と bpm/wabpm.cpp をリンクすること (Eigen を使う)。
 // singleCoreModes / sortByLoss / plotModes は未サポート (無視される)。
 P_Struct findModes(P_Struct P, int nModes, bool singleCoreModes = false, bool sortByLoss = false, bool plotModes = true) {
     (void)singleCoreModes; (void)sortByLoss; (void)plotModes;
@@ -191,24 +191,19 @@ P_Struct findModes(P_Struct P, int nModes, bool singleCoreModes = false, bool so
 
     // 屈折率分布 (実数) -> 複素比誘電率
     vector<complex<double>> n2((size_t)N);
-    double nmax = P.n_0;
     for (int iy = 0; iy < Ny; ++iy) {
         for (int ix = 0; ix < Nx; ++ix) {
             const double n = P.n.n(ix, iy);
             n2[ix + (long)iy * Nx] = complex<double>(n * n, 0.0);
-            if (n > nmax) nmax = n;
         }
     }
 
-    // 虚軸ステップ幅 : 最大固有値 mu_max = k0^2(nmax^2 - n0^2) に対し
-    // a*mu_max ~ 0.5 となるよう選ぶ (a = dz/(4 k0 n0))
-    const double mu_max = W.k0 * W.k0 * (nmax * nmax - W.n0 * W.n0);
-    W.dz = (mu_max > 0) ? (2.0 * W.k0 * W.n0 / mu_max) : (10 * P.dx);
+    W.dz = P.dx;   // 部分空間法では使わない
 
     vector<complex<double>> modes((size_t)nModes * N);
     vector<double> neff((size_t)nModes);
-    const int nFound = wabpm_find_modes(&W, n2.data(), nModes, 20000, 1e-12,
-                                        modes.data(), neff.data());
+    const int nFound = wabpm_sv_find_modes(&W, n2.data(), nModes, 500, 1e-9,
+                                           modes.data(), neff.data());
 
     for (int m = 0; m < nFound; ++m) {
         P_Struct::Mode_Struct mode;

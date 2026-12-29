@@ -194,8 +194,59 @@ void bpm_material_index(int64_t m, double omega, double *nr, double *ni)
 		s = Material[m].esgm / (omega * EPS0);
 	}
 	const double mag = sqrt((epsr * epsr) + (s * s));
-	*nr = sqrt((mag + epsr) / 2);
-	*ni = copysign(sqrt((mag - epsr) / 2), s);
+	// 大きい方を平方根で、小さい方を積 nr * ni = s / 2 から求める。両方を平方根で求めると、
+	// 弱い吸収では mag - epsr が桁落ちする (約 1 dB/m で 1 割の誤差、0.2 dB/m では 0 になる)
+	if (epsr >= 0) {
+		*nr = sqrt((mag + epsr) / 2);
+		*ni = (*nr > 0) ? (s / (2 * *nr)) : 0;
+	}
+	else {
+		*ni = copysign(sqrt((mag - epsr) / 2), s);
+		*nr = fabs(s / (2 * *ni));
+	}
+}
+
+
+// 計算の方式に向かない材料の警告 (CPU / CUDA の BPM で共用)
+//   近軸 (既定) + 金属 : 屈折率の項と回折を交互に解くので、|n^2| の大きい金属では z の刻みをかなり細かく
+//     しないと損失が大きく出る (金クラッドのスラブで dz = 12.5 nm でも固有値の 2.3 倍。wideangle = 2 は
+//     dz = 50 nm で 8% 以内)
+//   wideangle = 1 + 大きな屈折率差 : x, y を分けて解くときの誤差で、無損失でも |E|^2 の和が増減する。
+//     dz を細かくしても減らない (屈折率の比 1.11 で 0.5% 以下、1.25 で 3% 程度、2 以上で数 % 〜 4.6 倍)
+void bpm_check_scheme(FILE *fp, double k0)
+{
+	char str[BUFSIZ];
+	const int paraxial = !(BPM.pol || BPM.wideangle || (BPM.evdamp > 0));
+	double nmin = 0, nmax = 0;
+
+	for (int64_t m = 0; m < NMaterial; m++) {
+		int used = 0;
+		for (int64_t n = 0; n < NGeometry; n++) {
+			if ((int64_t)Geometry[n].m == m) used = 1;
+		}
+		if (!used) continue;
+		double nr, ni;
+		bpm_material_index(m, k0 * SPEED_OF_LIGHT, &nr, &ni);
+		if (ni > 0.5 * nr) {   // 導電率だけで与えた金属は ni が nr をわずかに下回る
+			if (paraxial) {
+				snprintf(str, sizeof(str), "*** warning : material #%d is metallic or strongly absorbing (n = %.4f - %.4fi). The default paraxial"
+				         " scheme overestimates its loss unless dz is very small. Use wideangle = 2 or check the"
+				         " convergence in dz.", (int)m, nr, ni);
+				printf("%s\n", str);
+				if (fp != NULL) fprintf(fp, "%s\n", str);
+			}
+			continue;
+		}
+		nmin = (nmax > 0) ? MIN(nmin, nr) : nr;
+		nmax = MAX(nmax, nr);
+	}
+
+	if ((BPM.wideangle == 1) && (BPM.pol == 0) && (nmax > 1.2 * nmin)) {
+		snprintf(str, sizeof(str), "*** warning : wideangle = 1 does not conserve power at this index contrast (%.3f / %.3f)."
+		         " Reducing dz does not help. Use wideangle = 2.", nmax, nmin);
+		printf("%s\n", str);
+		if (fp != NULL) fprintf(fp, "%s\n", str);
+	}
 }
 
 
