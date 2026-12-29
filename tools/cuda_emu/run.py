@@ -68,6 +68,9 @@ CASES = [
      ("symmetry = x sym", "symmetry = y anti", "beam = 0.6e-6", "evdamp = 0.1"), 1e-6),
     ("fullvec_sym_angle90", SY, ("polarization", "launch"),
      ("polarization = full 90", "beam = 0.6e-6", "wideangle = 2", "tpa = 3 100"), 1e-5),
+    # 境界のセルの平均化。z で断面が変わる形状 (角錐) では毎回計算し直す
+    ("smooth_paraxial", FB, (), ("smooth = 4", "material = 1 2.13 0 1 0", "geometry = 4 43 3e-6 9e-6 0 0 6e-6 6e-6 3e-6 3e-6"), 1e-4),
+    ("smooth_fullvec_taper", FV, ("launch",), ("beam = 0.6e-6", "smooth = 4", "taper = 0.8"), 1e-6),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
     # 縮退の無い矩形コア : y 偏波の基本モード、斜めの合成、neff が 2 番目のモードの excite。最後は y 偏波がカットオフ (警告)
     ("fullvec_rect_y", FV, ("polarization", "geometry = 3"),
