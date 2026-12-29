@@ -39,7 +39,7 @@ static const struct { const char *key, *type; int nmax; } Keyword[] = {
 	{"solver", "iid"}, {"timestep", "d"}, {"pulsewidth", "d"}, {"plot3dgeom", "i"},
 	// BPM
 	{"beam", "ddd", 3}, {"refindex", "d", 1}, {"bend", "ddd", 3}, {"polarization", "", 2}, {"wideangle", "", 1},
-	{"evdamp", "", 1}, {"beamtilt", "dd", 2}, {"frames", "is", 2}, {"taper", "d", 1}, {"twist", "d", 1},
+	{"evdamp", "", 1}, {"smooth", "i", 1}, {"beamtilt", "dd", 2}, {"frames", "is", 2}, {"taper", "d", 1}, {"twist", "d", 1},
 	{"ripfile", "", 1}, {"pml", "dd", 2}, {"symmetry", "", 2}, {"modes", "is", 2}, {"launch", ""},
 	{"wlsweep", "i", 1}, {"tpa", "id", 2}, {"powersweep", "ddi", 4},
 	// 後処理用 (obpm_post が読む)
@@ -165,6 +165,7 @@ int input_data(FILE *fp)
 	BPM.polAngle = 0; // full-vector の入射偏波角 [deg] (0 = x 偏波)
 	BPM.wideangle = 0;
 	BPM.evdamp = 0;     // エバネッセント成分の減衰 (0 = なし)
+	BPM.smooth = 0;     // 境界のセルの平均化 (0 = なし)
 	BPM.tiltx = BPM.tilty = 0;
 	BPM.frames = 0;   // 0 = スナップショット記録なし
 	BPM.framesComplex = 0;
@@ -724,6 +725,16 @@ int input_data(FILE *fp)
 				printf(errfmt2, strkey);
 				return 1;
 			}
+		}
+		else if (!strcmp(strkey, "smooth")) {
+			// smooth = <n> : 境界のセルの比誘電率を n x n 点で面積平均する (0, 1 = なし, 最大 64)
+			char *endp = NULL;
+			const long v = strtol(token[2], &endp, 10);
+			if ((endp == token[2]) || (*endp != '\0') || (v < 0) || (v > 64)) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			BPM.smooth = (int)v;
 		}
 		else if (!strcmp(strkey, "beamtilt")) {
 			// beamtilt = <theta_x[deg]> [<theta_y[deg]>] : 入射ビームの傾き

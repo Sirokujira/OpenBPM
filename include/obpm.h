@@ -247,6 +247,7 @@ EXTERN struct {
 	double polAngle;          // full-vector の入射偏波角 [deg] (0 = x, 90 = y, 既定 0)
 	int    wideangle;         // 0 = paraxial, 1 = wide-angle Pade(1,1) (ADI split), 2 = Pade(1,1) unsplit
 	double evdamp;            // evanescent-wave damping coefficient (dimensionless, 0 = off)
+	int    smooth;            // sub-cell permittivity averaging, smooth x smooth points per cell (0, 1 = off, default)
 	double tiltx, tilty;      // beam tilt angle [deg]
 	double feedx, feedy;     // position of feed #1 [m] (default beam center)
 	int    frames;            // |E(x,y)|^2 snapshot interval [z-steps] (0 = off)

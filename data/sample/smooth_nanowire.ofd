@@ -1,0 +1,33 @@
+# OpenBPM sample : 境界のセルの平均化 (smooth)
+#
+# SiO2 中の SiN の円形細線 (n = 2.0 / 1.444, 直径 0.8 um, 波長 1.55 um) の完全ベクトルのモード解析と伝搬。
+# 粗い格子 (48 nm) では、円の境界が階段状になり、階段の形が格子ごとに変わるので neff の誤差が不規則になる。
+# smooth = 8 はセルを 8 x 8 点に分けて比誘電率を面積で平均する。
+#
+# 期待される物理挙動 (HE11 の厳密解 neff = 1.689505) :
+#   格子            80 nm    48 nm    30 nm    20 nm
+#   smooth なし    +7.2e-3  -5.3e-4  -4.7e-5  +1.8e-3   (格子を細かくしても減るとは限らない)
+#   smooth = 8     +3.5e-3  +2.2e-3  +1.2e-3  +7.6e-4  (格子の幅に比例して減る)
+#   基本モードで励振するので、伝搬しても電力は一定 (出力 / 入力 = 1)。
+OpenBPM 2 2
+title = sub-cell averaging (SiN nanowire)
+
+xmesh = -1.2e-6 50 1.2e-6
+ymesh = -1.2e-6 50 1.2e-6
+zmesh = 0 50 5e-6
+
+material = 1 2.085136 0 1 0
+material = 1 4.0 0 1 0
+geometry = 2 1 -1.2e-6 1.2e-6 -1.2e-6 1.2e-6 0 5e-6
+geometry = 3 13 -0.4e-6 0.4e-6 -0.4e-6 0.4e-6 0 5e-6
+
+feed = Z 0 0 0 1 0 0
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+refindex = 1.69
+polarization = full
+modes = 2 excite
+smooth = 8
+end

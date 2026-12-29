@@ -16,6 +16,7 @@
 
 #include <complex>
 #include <cmath>
+#include <vector>
 
 
 
@@ -342,6 +343,56 @@ static double bpmEdgeSlope(const floatcomplex *E, const floatcomplex *Ey)
     return (emax > 0) ? (edge / emax) : 0;
 }
 
+// 境界のセルの平均化 (smooth = <n>) : セルを n x n 点に分け、比誘電率を面積で平均する。
+// 曲面や斜めの境界の階段の影響と、境界が格子線に載っていないときの構造の大きさの誤差を減らす。
+// 金属 (比誘電率の実部が 0 以下) や PEC を含むセルは、平均すると 0 に近い値になり共鳴するので中心の値のままにする
+static floatcomplex bpmNSmooth(const floatcomplex *n_mat, int ix, int iy, int64_t iz)
+{
+    const int ns = BPM.smooth;
+    const id_t c = bpmIdPoint(Xc[ix], Yc[iy], Zc[iz]);
+    const double dx = Xn[ix + 1] - Xn[ix];
+    const double dy = Yn[iy + 1] - Yn[iy];
+    double er = 0, ei = 0;
+    int same = 1;
+    for (int j = 0; j < ns; j++) {
+        for (int i = 0; i < ns; i++) {
+            const id_t id = bpmIdPoint(Xn[ix] + ((i + 0.5) * dx / ns), Yn[iy] + ((j + 0.5) * dy / ns), Zc[iz]);
+            const double nr = CREALF(n_mat[id]);
+            const double ni = CIMAGF(n_mat[id]);
+            const double e = (nr * nr) - (ni * ni);
+            if ((id == PEC) || !(e > 0)) return n_mat[c];
+            if (id != c) same = 0;
+            er += e;
+            ei += 2 * nr * ni;
+        }
+    }
+    if (same) return n_mat[c];
+    er /= (double)ns * ns;
+    ei /= (double)ns * ns;
+    // n = sqrt(er + i ei) (n_mat と同じく損失は +imag)
+    const double nr = sqrt((hypot(er, ei) + er) / 2);
+    floatcomplex v = {(float)nr, (float)(ei / (2 * nr))};
+    return v;
+}
+
+// スライス iz の断面が z に依らない形状だけでできているか。そうなら、どの形状が現れるかを key に書く
+// (同じ key のスライスは断面が同じなので、平均化をやり直さない)
+static int bpmSliceKey(std::vector<char> &key, int64_t iz)
+{
+    const double z = Zc[iz];
+    const double geps2 = EPS * EPS * (((Xn[Nx] - Xn[0]) * (Xn[Nx] - Xn[0])) + ((Yn[Ny] - Yn[0]) * (Yn[Ny] - Yn[0]))
+                                     + ((Zn[Nz] - Zn[0]) * (Zn[Nz] - Zn[0])));   // bpmIdPoint と同じ許容幅
+    key.assign((size_t)NGeometry, 0);
+    for (int64_t n = 0; n < NGeometry; n++) {
+        const double *g = Geometry[n].g;
+        const int shape = Geometry[n].shape;
+        if      ((shape == 1) || (shape == 13)) key[n] = ((z - g[4]) * (z - g[5]) <= geps2);
+        else if (shape == 33)                   key[n] = ((z - g[0]) * (z - g[1]) <= geps2);
+        else return 0;
+    }
+    return 1;
+}
+
 // スライス iz のセル中心複素屈折率を dst[ix + Nx*iy] へ格納する
 static void bpmNSlice(floatcomplex *dst, const floatcomplex *n_mat, int64_t iz)
 {
@@ -350,6 +401,32 @@ static void bpmNSlice(floatcomplex *dst, const floatcomplex *n_mat, int64_t iz)
         for (long i = 0; i < (long)Nx * Ny; i++) {
             floatcomplex v = {ripN[off + i], 0.0f};
             dst[i] = v;
+        }
+        return;
+    }
+    if (BPM.smooth > 1) {
+        static std::vector<char> last;                // 前回の断面 (key) とその時の屈折率・結果
+        static std::vector<floatcomplex> lastMat, lastN;
+        std::vector<char> key;
+        const size_t nn = (size_t)Nx * Ny;
+        const int fixed = bpmSliceKey(key, iz);
+        if (fixed && (lastN.size() == nn) && (key == last)
+         && !memcmp(&lastMat[0], n_mat, NMaterial * sizeof(floatcomplex))) {
+            memcpy(dst, &lastN[0], nn * sizeof(floatcomplex));
+            return;
+        }
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for (int iy = 0; iy < Ny; iy++) {
+            for (int ix = 0; ix < Nx; ix++) {
+                dst[ix + ((long)iy * Nx)] = bpmNSmooth(n_mat, ix, iy, iz);
+            }
+        }
+        if (fixed) {
+            last = key;
+            lastMat.assign(n_mat, n_mat + NMaterial);
+            lastN.assign(dst, dst + nn);
         }
         return;
     }
@@ -540,6 +617,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             {rFeed != 0,               "rfeed"},
             {iABC == 1,                "abc = 1 (PML; BPM は独自の端部吸収体を使用)"},
             {PBCx || PBCy || PBCz,     "pbc"},
+            {(BPM.smooth > 1) && (BPM.ripfile[0] != '\0'), "smooth (ripfile には使えない)"},
         };
         for (size_t n = 0; n < sizeof(ignored) / sizeof(ignored[0]); n++) {
             if (ignored[n].cond) {
@@ -574,6 +652,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     if (ripN != NULL) {
         sprintf(str, "ripfile : %s (%s)", BPM.ripfile,
                 (ripNz > 1) ? "3D, z-varying" : "2D, z-invariant");
+        if (io) fprintf(fp, "%s\n", str);
+        fprintf(stdout, "%s\n", str);
+    }
+    else if (BPM.smooth > 1) {
+        sprintf(str, "smooth = %d : permittivity averaged over %d x %d points per cell", BPM.smooth, BPM.smooth, BPM.smooth);
         if (io) fprintf(fp, "%s\n", str);
         fprintf(stdout, "%s\n", str);
     }

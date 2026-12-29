@@ -51,6 +51,7 @@ CASES = [
     ("ok", None, "plotiter = 1"),                       # 後処理用のキーワード
     ("ok", "xmesh", "xmesh = 0 1 1\nxmesh = -5e-6 20 5e-6"),
     ("ok", "frequency2", "frequency1 = 0 3e9 3\nfrequency2 = 1.93414489e14 1.93414489e14 0"),
+    ("ok", None, "smooth = 4"), ("error", None, "smooth = -1"), ("error", None, "smooth = 65"), ("error", None, "smooth = 2.5"),
     ("warn", None, "wideangel = 2"),
     ("warn", None, "wideangle=2"),
     ("warn", "frequency2", ""),

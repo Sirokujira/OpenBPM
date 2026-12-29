@@ -728,6 +728,13 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --workdir "${CMAKE_BINARY_DIR}/mode_select_test")
 
+        # 境界のセルの平均化 (smooth) : 円形・平板の厳密解、断面積
+        add_test(NAME smooth_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_smooth.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/smooth_test")
+
         # 使用メモリ : z の段数に比例する FDTD 用の 3 次元配列を確保しないこと
         add_test(NAME memory_check
                  COMMAND ${Python3_EXECUTABLE}
