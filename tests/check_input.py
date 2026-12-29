@@ -199,13 +199,17 @@ def main():
     # コマンドライン : 値の誤り・抜けと長すぎる名前は、計算せずにエラーで終わる (異常終了しない)
     with open(os.path.join(work, "in.ofd"), "w", encoding="utf-8") as f:
         f.write(BASE)
-    deep = os.path.join("p" * 100, *["d" * 100] * 11)      # 1200 文字の階層 (Windows では作れない)
+    # 1200 文字の階層。パスの上限が短い OS (macOS は 1024 文字) では作れる深さまでにする。Windows では調べない
+    limit = os.pathconf(work, "PC_PATH_MAX") if hasattr(os, "pathconf") else 0
+    levels = min(11, (limit - len(os.path.abspath(work)) - 101 - len("/time_series_data.h5") - 1) // 101)
+    deep = os.path.join("p" * 100, *["d" * 100] * levels)
     cli = [(1, ["-n"]), (1, ["in.ofd", "-n"]), (1, ["-n", "abc", "in.ofd"]), (1, ["-n", "2x", "in.ofd"]),
            (1, ["in.ofd", "-out"]), (1, ["x" * 9000]), (1, ["-out", "x" * 9000, "in.ofd"]),
            (1, ["none.ofd"]), (0, ["-n", "0", "in.ofd"]), (0, ["-n", "2", "in.ofd"])]
     if os.name != "nt":
         os.makedirs(os.path.join(work, deep), exist_ok=True)
         shutil.copy(os.path.join(work, "in.ofd"), os.path.join(work, deep))
+        print(f"長いパス : {len(os.path.join(os.path.abspath(work), deep, 'in.ofd'))} 文字 (上限 {limit})")
         cli.append((0, [os.path.join(deep, "in.ofd")]))
     for want, opts in cli:
         r = subprocess.run([os.path.abspath(args.bin), "-no-fdtd-out", *opts], cwd=work, capture_output=True)
