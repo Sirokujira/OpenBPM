@@ -9,6 +9,8 @@
   5. 出力される屈折率 (/field/n_out) から求めた断面積が解析値に一致する。損失も面積で平均される
   6. z で構造が変わるとき、断面が z ごとに更新される (z で切り替わる柱、円錐状の形状)
   7. 近軸と広角で、テーパを使っても同じ断面が使われる
+  8. TPA 係数も面積で平均される : 円の中だけに TPA を付けた一様媒質で、透過率が強度の式の積分値に合う
+  9. TPA の透過率が z の刻みに依らず厳密解に合う
 
 使い方:
   tests/check_smooth.py --bin <obpm> [--workdir DIR]
@@ -165,6 +167,45 @@ def main():
     a, b = (run(f"taper{len(x)}", m, m, "0 10 1e-7", [disk(0.4e-6)], "beam = 0.3e-6\ntaper = 0.8\nsmooth = 8" + x, nref=1.6) for x in ("", "\nwideangle = 1"))
     d = abs(a["/field/n_out_r"].astype(float) - b["/field/n_out_r"]).max()
     check("テーパ : 近軸と広角の屈折率が一致", d < 1e-5, f"差 {d:.1e}")
+
+    # 8. 屈折率差の無い円 (半径 a、中心を格子からずらす) だけに TPA を付け、回折しない距離 (0.05 um << zR = 73 um。円の縁の
+    #    段差がぼける幅も 0.15 um で格子より小さい) を通す。
+    #    各点の強度は I(L) = I / (1 + beta I d) (d = その点が円の中にある距離) なので、断面で積分した値と比べる。
+    #    セルの中の強度の差による誤差が見えないように、吸収が弱い条件 (約 0.2 %) で吸収率の相対誤差をみる。
+    #    残る誤差は離散化の (dx / w0)^2 = 1 % 程度 (格子を半分にすると約 1/4 になる)。テーパでは断面の補間の分が加わる
+    w0, xo, yo, be8 = 5e-6, 0.13e-6, -0.21e-6, 1.6e6
+    t = (np.arange(2400) + 0.5) / 2400 * 30e-6 - 15e-6
+    X, Y = np.meshgrid(t, t)
+    G = np.exp(-2 * (X ** 2 + Y ** 2) / w0 ** 2)
+    G /= G.sum() * (t[1] - t[0]) ** 2                              # P_in = 1 W
+    for name, extra, ratio in (("近軸", "", 1), ("広角", "wideangle = 1", 1), ("完全ベクトル", "polarization = full", 1),
+                               ("Yee 格子", "polarization = full\nyee = 1", 1), ("近軸 + テーパ", "taper = 0.5", 0.5),
+                               ("広角 + テーパ", "wideangle = 1\ntaper = 0.5", 0.5)):
+        e = {}
+        for a in (0.9e-6, 1.05e-6, 1.2e-6):
+            d = np.zeros_like(G)
+            for iz in range(10):
+                s = 1 - (1 - ratio) * iz / 10
+                d += ((X - xo * s) ** 2 + (Y - yo * s) ** 2 < (a * s) ** 2) * 5e-9
+            want = (G / (1 + be8 * 1e-11 * G * d)).sum() * (t[1] - t[0]) ** 2
+            for sm in (0, 16):
+                r = run(f"tpa{len(results)}_{a}_{sm}", "-15e-6 60 15e-6", "-15e-6 60 15e-6", "0 10 5e-8", [disk(a, xo, yo, "1 2.085136 0 1 0")],
+                        f"beam = {w0}\ntpa = 3 {be8}\nsmooth = {sm}\n{extra}", nref=1.444)
+                e.setdefault(sm, []).append(abs((1 - r["/trace/power"][-1] / r["/metadata/power_in"]) / (1 - want) - 1))
+        check(f"TPA の面積平均 ({name})", max(e[16]) < 2e-2 and max(e[16]) < 0.3 * max(e[0]),
+              f"吸収率 {1 - want:.5f}、相対誤差の最大 {max(e[16]):.1e} (平均化なし {max(e[0]):.1e})")
+
+    # 9. 一様媒質の全体に TPA を付けたガウシアンの透過率は ln(1 + s) / s (s = beta I0 L、回折なし)。z の刻みに依らない
+    s9 = 2.0
+    b9 = s9 / (2 / (math.pi * w0 ** 2) * 5e-8) * 1e11
+    for name, extra in (("近軸", ""), ("広角", "wideangle = 1"), ("Yee 格子", "polarization = full\nyee = 1")):
+        t9 = []
+        for nz in (2, 20):
+            r = run(f"tpaz{len(results)}_{nz}", "-15e-6 60 15e-6", "-15e-6 60 15e-6", f"0 {nz} 5e-8", [("1 -1 1 -1 1 -1 1", "1 2.085136 0 1 0")],
+                    f"beam = {w0}\ntpa = 3 {b9}\n{extra}", nref=1.444)
+            t9.append(r["/trace/power"][-1] / r["/metadata/power_in"])
+        check(f"TPA の減衰式 ({name})", max(abs(t - math.log(1 + s9) / s9) for t in t9) < 1e-3,
+              f"厳密 {math.log(1 + s9) / s9:.5f}、2 ステップ {t9[0]:.5f}、20 ステップ {t9[1]:.5f}")
 
     print(f"{'FAILED' if not all(results) else 'PASSED'} : {results.count(False)} failure(s)")
     return 0 if all(results) else 1

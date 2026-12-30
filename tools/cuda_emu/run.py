@@ -76,6 +76,10 @@ CASES = [
     ("yee_sym_modes_tpa", SY, (), ("modes = 2 excite", "yee = 1", "evdamp = 0.1", "tpa = 3 100"), 1e-6),
     ("yee_sym_anti_wa2", SY, ("symmetry", "launch"),
      ("symmetry = x anti", "symmetry = y anti", "beam = 0.6e-6", "wideangle = 2", "yee = 1", "tpa = 3 100"), 1e-5),
+    # TPA 係数の面積平均 (近軸はツイスト、拡張経路は z で断面が変わる形状)
+    ("smooth_tpa_twist", FB, (), ("smooth = 4", "tpa = 3 100000", "twist = 2e6"), 1e-4),
+    ("smooth_tpa_pyramid_wa", FB, (), ("smooth = 4", "material = 1 2.13 0 1 0", "geometry = 4 43 3e-6 9e-6 0 0 6e-6 6e-6 3e-6 3e-6",
+      "tpa = 4 100000", "wideangle = 1"), 1e-5),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
     # 縮退の無い矩形コア : y 偏波の基本モード、斜めの合成、neff が 2 番目のモードの excite。最後は y 偏波がカットオフ (警告)
     ("fullvec_rect_y", FV, ("polarization", "geometry = 3"),

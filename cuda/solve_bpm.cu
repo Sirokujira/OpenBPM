@@ -337,14 +337,16 @@ static double bpmEdgeSlope(const floatcomplex *E, const floatcomplex *Ey)
 // 境界のセルの平均化 (smooth = <n>) : セルを n x n 点に分け、比誘電率を面積で平均する。
 // 曲面や斜めの境界の階段の影響と、境界が格子線に載っていないときの構造の大きさの誤差を減らす。
 // 金属 (比誘電率の実部が 0 以下) や PEC を含むセルは、平均すると 0 に近い値になり共鳴するので中心の値のままにする
-static floatcomplex bpmNSmooth(const floatcomplex *n_mat, int ix, int iy, int64_t iz)
+// tpa_mat を渡すと、同じセルの TPA 係数の面積平均を beta へ返す (NULL なら求めない)
+static floatcomplex bpmNSmooth(const floatcomplex *n_mat, const double *tpa_mat, int ix, int iy, int64_t iz, double *beta)
 {
 	const int ns = BPM.smooth;
 	const id_t c = bpmIdPoint(Xc[ix], Yc[iy], Zc[iz]);
 	const double dx = Xn[ix + 1] - Xn[ix];
 	const double dy = Yn[iy + 1] - Yn[iy];
-	double er = 0, ei = 0;
+	double er = 0, ei = 0, b = 0;
 	int same = 1;
+	if (tpa_mat != NULL) *beta = tpa_mat[c];
 	for (int j = 0; j < ns; j++) {
 		for (int i = 0; i < ns; i++) {
 			const id_t id = bpmIdPoint(Xn[ix] + ((i + 0.5) * dx / ns), Yn[iy] + ((j + 0.5) * dy / ns), Zc[iz]);
@@ -353,11 +355,13 @@ static floatcomplex bpmNSmooth(const floatcomplex *n_mat, int ix, int iy, int64_
 			const double e = (nr * nr) - (ni * ni);
 			if ((id == PEC) || !(e > 0)) return n_mat[c];
 			if (id != c) same = 0;
+			if (tpa_mat != NULL) b += tpa_mat[id];
 			er += e;
 			ei += 2 * nr * ni;
 		}
 	}
 	if (same) return n_mat[c];
+	if (tpa_mat != NULL) *beta = b / ((double)ns * ns);
 	er /= (double)ns * ns;
 	ei /= (double)ns * ns;
 	// n = sqrt(er + i ei) (n_mat と同じく損失は +imag)
@@ -411,7 +415,7 @@ static void bpmNSlice(floatcomplex *dst, const floatcomplex *n_mat, int64_t iz)
 #endif
 		for (int iy = 0; iy < Ny; iy++) {
 			for (int ix = 0; ix < Nx; ix++) {
-				dst[ix + ((long)iy * Nx)] = bpmNSmooth(n_mat, ix, iy, iz);
+				dst[ix + ((long)iy * Nx)] = bpmNSmooth(n_mat, NULL, ix, iy, iz, NULL);
 			}
 		}
 		if (fixed) {
@@ -521,27 +525,63 @@ static void bpmXformSource(const bpm_xform_t *X, const struct parameters *P, int
 	*ty = fy - *j0;
 }
 
-// スライス iz の TPA 係数 β [m/W] を beta[ix + Nx*iy] へ格納する (ids は作業配列)。
-// β は材料 ID から決まり、テーパ / ツイストでは屈折率と同じ座標変換で入力断面を参照する
-static void bpmBetaSlice(float *beta, id_t *ids, const double *tpa_mat, const struct parameters *P, int64_t iz)
+// スライス iz のセルごとの TPA 係数 β [m/W] を dst[ix + Nx*iy] へ格納する (ids は作業配列)。
+// smooth では屈折率と同じセルを同じ規則で平均する (金属を含むセルは中心の材料)
+static void bpmBetaCells(double *dst, id_t *ids, const floatcomplex *n_mat, const double *tpa_mat, int64_t iz)
+{
+	const long nn = (long)Nx * Ny;
+	if ((BPM.smooth <= 1) || (ripN != NULL)) {
+		bpmIdSlice(ids, iz);
+		for (long i = 0; i < nn; i++) dst[i] = tpa_mat[ids[i]];
+		return;
+	}
+	static std::vector<char> last;                // 前回の断面 (bpmNSlice と同じ。n_mat は金属の判定に影響する)
+	static std::vector<floatcomplex> lastMat;
+	static std::vector<double> lastB;             // tpa_mat は計算の途中で変わらない
+	std::vector<char> key;
+	const int fixed = bpmSliceKey(key, iz);
+	if (fixed && (lastB.size() == (size_t)nn) && (key == last)
+	 && !memcmp(&lastMat[0], n_mat, NMaterial * sizeof(floatcomplex))) {
+		memcpy(dst, &lastB[0], (size_t)nn * sizeof(double));
+		return;
+	}
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+	for (int iy = 0; iy < Ny; iy++) {
+		for (int ix = 0; ix < Nx; ix++) {
+			bpmNSmooth(n_mat, tpa_mat, ix, iy, iz, &dst[ix + ((long)iy * Nx)]);
+		}
+	}
+	if (fixed) {
+		last = key;
+		lastMat.assign(n_mat, n_mat + NMaterial);
+		lastB.assign(dst, dst + nn);
+	}
+}
+
+// スライス iz の β を beta へ格納する (cell, ids は作業配列)。
+// テーパ / ツイストでは屈折率と同じ座標変換で入力断面を参照する
+static void bpmBetaSlice(float *beta, double *cell, id_t *ids, const floatcomplex *n_mat, const double *tpa_mat,
+                         const struct parameters *P, int64_t iz)
 {
 	const int xform = (P->taperPerStep != 0.0f) || (P->twistPerStep != 0.0f);
-	bpmIdSlice(ids, xform ? P->iz_start : iz);
+	bpmBetaCells(cell, ids, n_mat, tpa_mat, xform ? P->iz_start : iz);
 	const bpm_xform_t X = bpmXform(P, (long)(iz - P->iz_start));
 	for (int iy = 0; iy < Ny; iy++) {
 		for (int ix = 0; ix < Nx; ix++) {
 			const long index = ((long)Nx * iy) + ix;
 			if (!xform) {
-				beta[index] = (float)tpa_mat[ids[index]];
+				beta[index] = (float)cell[index];
 				continue;
 			}
 			int i0, j0, di;
 			long dj;
 			double tx, ty;
 			bpmXformSource(&X, P, ix, iy, &i0, &j0, &di, &dj, &tx, &ty);
-			const id_t *q = &ids[i0 + ((long)j0 * Nx)];
-			beta[index] = (float)(((1 - ty) * (((1 - tx) * tpa_mat[q[0]])  + (tx * tpa_mat[q[di]])))
-			                     + (ty * (((1 - tx) * tpa_mat[q[dj]]) + (tx * tpa_mat[q[dj + di]]))));
+			const double *q = &cell[i0 + ((long)j0 * Nx)];
+			beta[index] = (float)(((1 - ty) * (((1 - tx) * q[0])  + (tx * q[di])))
+                         + (ty * (((1 - tx) * q[dj]) + (tx * q[dj + di]))));
 		}
 	}
 }
@@ -1444,6 +1484,8 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	floatcomplex *E0 = NULL;                      // 初期界の保存 (掃引毎の再初期化用)
 	double *sweepPin = NULL, *sweepPout = NULL;
 	// TPA 係数のスライス配列 (デバイスへ転送する)
+	std::vector<double> betaCellV(haveTpa ? ((size_t)Nx * Ny) : 0);   // 座標変換前の β (作業配列)
+	double *betaCell = betaCellV.data();
 	float *betaSlice = haveTpa
 	    ? (float *)malloc((size_t)P->Nx * P->Ny * sizeof(float)) : NULL;
 	if (physcale) {
@@ -1697,7 +1739,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			// (CPU 版 sol/solve_bpm.cpp と同一の変換式)
 			const bpm_xform_t X = bpmXform(P, iz - P->iz_start);
 			bpmNSlice(bpmNZ, n_mat, iz);            // 現スライスの屈折率 (n2 が参照)
-			if (haveTpa) bpmBetaSlice(betaSlice, bpmIdZ, tpa_mat, P, iz);
+			if (haveTpa) bpmBetaSlice(betaSlice, betaCell, bpmIdZ, n_mat, tpa_mat, P, iz);
 			for (int iy = 0; iy < Ny; iy++) {
 				for (int ix = 0; ix < Nx; ix++) {
 					long index = (long)(Nx * iy) + ix;
@@ -1744,7 +1786,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			if (nit < 0) nNonConv++;
 			nMaxIter = MAX(nMaxIter, (nit < 0) ? -nit : nit);
 
-			// TPA (二光子吸収) : E *= exp(-(beta/2)*I*dz) をデバイス上で適用
+			// TPA (二光子吸収) : E *= 1/sqrt(1 + beta*I*dz) をデバイス上で適用
 			if (haveTpa) {
 				wabpm_gpu_tpa(G, betaSlice, Dz);
 			}
@@ -1907,12 +1949,12 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 
 		CUDA_CHECK(cudaDeviceSynchronize()); // Wait until all kernels have finished
 
-		// TPA (二光子吸収) : E2 *= exp(-(beta/2)*I*dz)
+		// TPA (二光子吸収) : E2 *= 1/sqrt(1 + beta*I*dz)
 		// 次ステップの fieldCorrection が TPA 減衰を打ち消さないよう、
 		// 電力簿記 precisePower も同率で減らす (CPU 版と同一の手順)
 		if (haveTpa) {
 			updatePrecisePower<<<1, 1>>>(P_dev);  // applyMultiplier の吸収を先に確定する
-			bpmBetaSlice(betaSlice, bpmIdZ, tpa_mat, P, iz);
+			bpmBetaSlice(betaSlice, betaCell, bpmIdZ, n_mat, tpa_mat, P, iz);
 			CUDA_CHECK(cudaMemcpy(d_beta, betaSlice, (size_t)P->Nx * P->Ny * sizeof(float), cudaMemcpyHostToDevice));
 			CUDA_CHECK(cudaMemset(d_sums, 0, 2 * sizeof(double)));
 			applyTPA<<<tpaNb, tpaTpb>>>(P_dev, d_beta, Dz, d_sums);

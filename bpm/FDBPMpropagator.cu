@@ -374,7 +374,7 @@ P->powerBefore = 0;
 P->powerAfter = 0;
 }
 
-// 二光子吸収 (TPA) : E2 *= exp(-(beta/2)*I*dz), I = |E2|^2 [W/m^2]
+// 二光子吸収 (TPA) : E2 *= 1/sqrt(1 + beta*I*dz), I = |E2|^2 [W/m^2]
 // (CPU 版 sol/solve_bpm.cpp と同一。物理スケーリング済みの界を仮定し、
 //  強度の減衰率 alpha = beta*I に対し界には alpha/2 を適用する)
 // sums[0] に適用前、sums[1] に適用後の電力和を積算する (電力簿記の補正用)。
@@ -387,8 +387,8 @@ void applyTPA(struct parameters *P, const float *beta, double dz, double *sums) 
     const double b = beta[i];
     pb += i2;
     if(b > 0) {
-      // CPU 版 (sol/solve_bpm.cpp) と同一 : 倍精度で exp を評価してから float 化する
-      const float g = (float)exp(-0.5*b*i2*dz);
+      // CPU 版 (sol/solve_bpm.cpp) と同一 : 倍精度で評価してから float 化する
+      const float g = (float)(1/sqrt(1 + b*i2*dz));
       P->E2[i] = e*g;
       pa += i2*(double)g*g;
     } else {

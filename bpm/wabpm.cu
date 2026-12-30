@@ -392,7 +392,7 @@ static void k_tpa_yee_rate(struct wabpm_dev D, const cplxd *E, const cplxd *Ey, 
 {
 	const long N = (long)D.Nx * D.Ny;
 	for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < N; i += gridDim.x * (long)blockDim.x) {
-		q[i] = cplxd((beta[i] > 0) ? (0.5 * beta[i] * dinten(D, E, Ey, i) * dz) : 0.0, 0.0);
+		q[i] = cplxd((beta[i] > 0) ? (0.5 * log1p(beta[i] * dinten(D, E, Ey, i) * dz)) : 0.0, 0.0);
 	}
 }
 
@@ -406,7 +406,7 @@ static void k_tpa_yee(struct wabpm_dev D, cplxd *E, cplxd *Ey, const cplxd *q)
 	}
 }
 
-// 二光子吸収 (TPA) : E *= exp(-(beta/2)*I*dz), I = |E|^2 [W/m^2]
+// 二光子吸収 (TPA) : E *= 1/sqrt(1 + beta*I*dz), I = |E|^2 [W/m^2]
 // (物理スケーリング済みの界を仮定。強度の減衰率 alpha = beta*I に対し界には alpha/2)
 __global__
 static void k_tpa(struct wabpm_dev D, cplxd *E, cplxd *Ey, const float *beta, double dz)
@@ -417,7 +417,7 @@ static void k_tpa(struct wabpm_dev D, cplxd *E, cplxd *Ey, const float *beta, do
 		if (b > 0) {
 			// 完全ベクトルでは全強度 |Ex|^2 + |Ey|^2 による吸収を両成分に掛ける
 			const double i2 = thrust::norm(E[i]) + ((Ey != NULL) ? thrust::norm(Ey[i]) : 0.0);
-			const double g = exp(-0.5 * b * i2 * dz);
+			const double g = 1 / sqrt(1 + (b * i2 * dz));
 			E[i] *= g;
 			if (Ey != NULL) Ey[i] *= g;
 		}
@@ -667,7 +667,7 @@ static int fv_fixed_point(struct wabpm_gpu *G, const cplxd *R, cplxd *F, cplxd *
 static int unsplit_step(struct wabpm_gpu *G)
 {
 	const size_t M = G->M;
-	const int    maxit = 500;
+	const int    maxit = 1000;
 	const double tol2  = 1e-20;   // 相対残差 1e-10 の 2 乗
 	const cplxd  dp = G->D.dp, dm = G->D.dm;
 	cplxd *x  = G->d_E;

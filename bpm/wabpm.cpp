@@ -742,7 +742,7 @@ static int unsplit_step(const wabpm_params *W, int fv, cplx *Ex, cplx *Ey,
 	const long N = Nx * W->Ny;
 	const long M = fv ? (2 * N) : N;
 	const long rows = M / Nx;
-	const int    maxit = 500;
+	const int    maxit = 1000;
 	const double tol2  = 1e-20;   // 相対残差 1e-10 の 2 乗
 
 	cplx *buf = new cplx[(size_t)M * 10];
