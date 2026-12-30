@@ -46,7 +46,7 @@ WIRE = [(r"^([xy]mesh = \S+) (?:80|40) ", r"\1 50 "), (r"^zmesh = 0 (?:200 20e-6
 FIBER = [(r"^zmesh = 0 200 200e-6$", "zmesh = 0 12 12e-6"), (r" 0 200e-6$", " 0 12e-6")]
 FV, VM, FB, SY = "fullvec_nanowire.ofd", "vector_modes.ofd", "fiber.ofd", "fullvec_symmetry.ofd"
 NU, DR = "nonuniform_mesh.ofd", "dispersive_drude.ofd"
-EDIT = {FB: FIBER, NU: [(r"^ymesh = -20e-6 80 20e-6$", "ymesh = -20e-6 20 20e-6")],
+EDIT = {"yee_si_nanowire.ofd": [(r"^([xy]mesh = \S+) 36 ", r"\1 24 ")], FB: FIBER, NU: [(r"^ymesh = -20e-6 80 20e-6$", "ymesh = -20e-6 20 20e-6")],
         DR: [(r"^([xy]mesh = \S+) 80 ", r"\1 40 "), (r"^zmesh = 0 100 ", "zmesh = 0 10 ")]}   # 他は WIRE
 CASES = [
     ("fullvec_mode0", FV, (), (), 1e-6),
@@ -76,10 +76,15 @@ CASES = [
     ("yee_sym_modes_tpa", SY, (), ("modes = 2 excite", "yee = 1", "evdamp = 0.1", "tpa = 3 100"), 1e-6),
     ("yee_sym_anti_wa2", SY, ("symmetry", "launch"),
      ("symmetry = x anti", "symmetry = y anti", "beam = 0.6e-6", "wideangle = 2", "yee = 1", "tpa = 3 100"), 1e-5),
+    # 偽の成長モードで電力が増える条件 (同じ倍率の警告が出ること)
+    ("yee_growth_warning", "yee_si_nanowire.ofd", ("modes", "evdamp"), ("beam = 0.2e-6",), 1e-4),
     # TPA 係数の面積平均 (近軸はツイスト、拡張経路は z で断面が変わる形状)
     ("smooth_tpa_twist", FB, (), ("smooth = 4", "tpa = 3 100000", "twist = 2e6"), 1e-4),
     ("smooth_tpa_pyramid_wa", FB, (), ("smooth = 4", "material = 1 2.13 0 1 0", "geometry = 4 43 3e-6 9e-6 0 0 6e-6 6e-6 3e-6 3e-6",
       "tpa = 4 100000", "wideangle = 1"), 1e-5),
+    # 交差項の不動点反復が発散し、BiCGSTAB で解き直す条件 (広角、シリコンの角柱)。界は分離した式の性質で成長する
+    ("fullvec_cross_krylov", FV, ("launch", "refindex", "material"),
+     ("material = 1 1.0 0 1 0", "material = 1 12.1104 0 1 0", "refindex = 2.6", "beam = 0.4e-6", "wideangle = 1"), 1e-5),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
     # 縮退の無い矩形コア : y 偏波の基本モード、斜めの合成、neff が 2 番目のモードの excite。最後は y 偏波がカットオフ (警告)
     ("fullvec_rect_y", FV, ("polarization", "geometry = 3"),

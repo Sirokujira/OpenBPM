@@ -54,6 +54,7 @@ struct wabpm_gpu {
 	cplxd *d_E;     // 電界 (完全ベクトルでは Ex, Ey の順に 2N 要素)
 	cplxd *d_T;     // 作業バッファ (N 要素)
 	cplxd *d_V;     // 反復法の作業ベクトル (nvec * M 要素。不要なら NULL)
+	cplxd *d_K;     // 交差項の BiCGSTAB の作業ベクトル (8 * M 要素。使うときに確保する)
 	cplxd *d_row;   // 行ごとの内積 (M / Nx 要素。不要なら NULL)
 	cplxd *h_row;   // 同ホスト側
 	cplxd *d_n2;    // 複素比誘電率 (スライス)
@@ -494,7 +495,7 @@ struct wabpm_gpu *wabpm_gpu_create(const wabpm_params *W,
 	WABPM_CHECK(cudaMalloc(&G->d_beta, G->N * sizeof(float)));
 	// 反復法の作業ベクトル : 分離しない広角 10 本 / 完全ベクトルの不動点反復 4 本
 	const size_t nvec = G->unsplit ? 10 : (G->fv ? 4 : 0);
-	G->d_V = G->d_row = G->h_row = NULL;
+	G->d_V = G->d_K = G->d_row = G->h_row = NULL;
 	if (nvec > 0) {
 		const size_t rows = G->M / W->Nx;
 		WABPM_CHECK(cudaMalloc(&G->d_V,   nvec * G->M * sizeof(cplxd)));
@@ -641,6 +642,76 @@ static void apply_P(struct wabpm_gpu *G, cplxd s, const cplxd *v, cplxd *out, cp
 	}
 }
 
+// out = q + dp C y, y = M^-1 q
+static void krylov_apply(struct wabpm_gpu *G, const cplxd *q, cplxd *y, cplxd *out)
+{
+	copy(G, y, q);
+	adi_implicit(G, y);
+	apply_cross(G, y, out);
+	lin(G, out, 1.0, q, G->D.dp, out);
+}
+
+// 交差項の不動点反復が収束しないときの解法 : (M + dp C) x = R を右前処理付き BiCGSTAB で解く。
+// アルゴリズム・しきい値は CPU 版 fv_krylov と同じ。作業領域は初めて必要になったときに確保する
+static int fv_krylov(struct wabpm_gpu *G, const cplxd *R, cplxd *x, int base)
+{
+	const size_t M = G->M;
+	const int    maxit = 1000;
+	const double tol2  = 1e-20;
+	if (G->d_K == NULL) WABPM_CHECK(cudaMalloc(&G->d_K, M * 8 * sizeof(cplxd)));
+	cplxd *K = G->d_K;
+	cplxd *r = K,         *r0 = K + M,     *p = K + 2 * M, *v = K + 3 * M;
+	cplxd *t = K + 4 * M, *y  = K + 5 * M, *z = K + 6 * M, *best = K + 7 * M;
+
+	const double bn = dot(G, R, R).real();
+	WABPM_CHECK(cudaMemset(x, 0, M * sizeof(cplxd)));
+	WABPM_CHECK(cudaMemset(best, 0, M * sizeof(cplxd)));
+	copy(G, r, R);
+	int it = 0, ok = (bn <= 0), restart = 1;
+	double rbest = bn;
+	cplxd rho = 1.0, alpha = 1.0, omega = 1.0;
+	while (!ok && (it < maxit)) {
+		it++;
+		if (restart) {
+			copy(G, r0, r);
+			copy(G, p, r);
+			rho = dot(G, r0, r);
+			restart = 0;
+		}
+		krylov_apply(G, p, y, v);
+		const cplxd r0v = dot(G, r0, v);
+		if (thrust::abs(r0v) == 0) break;
+		alpha = rho / r0v;
+		lin(G, x, 1.0, x, alpha, y);
+		lin(G, r, 1.0, r, -alpha, v);
+		if (dot(G, r, r).real() <= tol2 * bn) { ok = 1; break; }
+		krylov_apply(G, r, z, t);
+		const double tt = dot(G, t, t).real();
+		if (tt == 0) break;
+		omega = dot(G, t, r) / tt;
+		lin(G, x, 1.0, x, omega, z);
+		lin(G, r, 1.0, r, -omega, t);
+		const double rn = dot(G, r, r).real();
+		if (rn <= tol2 * bn) { ok = 1; break; }
+		if (!(rn < 1e6 * bn)) break;   // 発散・NaN
+		if (rn < rbest) {
+			rbest = rn;
+			copy(G, best, x);
+		}
+		const cplxd rho1 = dot(G, r0, r);
+		if ((thrust::norm(rho1) <= 1e-28 * rn * dot(G, r0, r0).real()) || (thrust::abs(omega) == 0)) {
+			restart = 1;
+			continue;
+		}
+		const cplxd beta = (rho1 / rho) * (alpha / omega);
+		rho = rho1;
+		lin(G, p, 1.0, p, -omega, v);
+		lin(G, p, 1.0, r, beta, p);
+	}
+	if (!ok) copy(G, x, best);
+	return ok ? (base + it) : -(base + it);
+}
+
 // 完全ベクトルの不動点反復 : F^{k+1} = M^-1 (R - dp C F^k)。M は対角ブロックの ADI 分解。
 // F は初期推定を入れて呼ぶ。nrm2 < 0 なら毎回の |F|^2 を収束判定の基準にする。
 // 戻り値は反復回数 (収束しなければ負)
@@ -659,7 +730,7 @@ static int fv_fixed_point(struct wabpm_gpu *G, const cplxd *R, cplxd *F, cplxd *
 		const double nrm = (nrm2 >= 0) ? nrm2 : dot(G, F, F).real();
 		if (dif <= tol2 * nrm) break;
 	}
-	return (it <= maxit) ? it : -maxit;
+	return (it <= maxit) ? it : fv_krylov(G, R, F, maxit);
 }
 
 // 分離しない Pade(1,1) : (1 + dp P) E' = (1 + dm P) E を ADI 前処理付き BiCGSTAB で解く。
@@ -811,6 +882,7 @@ void wabpm_gpu_destroy(struct wabpm_gpu *G)
 	cudaFree(G->d_E);
 	cudaFree(G->d_T);
 	if (G->d_V != NULL) cudaFree(G->d_V);
+	if (G->d_K != NULL) cudaFree(G->d_K);
 	if (G->d_row != NULL) cudaFree(G->d_row);
 	free(G->h_row);
 	cudaFree(G->d_n2);

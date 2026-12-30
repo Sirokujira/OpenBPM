@@ -36,6 +36,7 @@ ADI 分離:
 
 #include <complex>
 #include <cstdlib>
+#include <vector>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -538,6 +539,85 @@ static int has_cross(const wabpm_params *W, const cplx *n2)
 	return 0;
 }
 
+static cplx dot(long Nx, long rows, const cplx *a, const cplx *b);
+
+// 交差項の不動点反復が収束しないとき (屈折率差が大きく、広角や dz が大きい場合) の解法。
+//   (M + d+ C) x = R   (M は対角ブロックの ADI 分解、C は交差項。R, x は [Ex, Ey] を続けた 2N 要素)
+// を M^-1 を右前処理にした BiCGSTAB で解く。(M + d+ C) M^-1 = 1 + d+ C M^-1 なので M 自体を掛ける計算は要らない。
+// 判定と破綻時の扱いは unsplit_step と同じ。戻り値は先に行った不動点反復 (base 回) との合計の反復回数
+// (収束しなければ負で、残差が最小の値を返す)
+static int fv_krylov(const wabpm_params *W, const cplx *n2, cplx dp, const cplx *R, cplx *x, int base)
+{
+	const wabpm_params Wy = ey_params(W);
+	const long N = (long)W->Nx * W->Ny, M = 2 * N, Nx = W->Nx, rows = 2 * (long)W->Ny;
+	const int    maxit = 1000;
+	const double tol2  = 1e-20;   // 相対残差 1e-10 の 2 乗
+	cplx *buf = new cplx[(size_t)M * 9];
+	cplx *r = buf,         *r0 = buf + M,     *p = buf + 2 * M, *v = buf + 3 * M, *t = buf + 4 * M;
+	cplx *y = buf + 5 * M, *z  = buf + 6 * M, *c = buf + 7 * M, *best = buf + 8 * M;
+
+	// y = M^-1 q, out = q + dp C y
+	auto apply = [&](const cplx *q, cplx *yy, cplx *out) {
+		for (long i = 0; i < M; i++) yy[i] = q[i];
+		adi_implicit(W, 1, 0, yy, n2, dp);
+		adi_implicit(&Wy, 0, 1, yy + N, n2, dp);
+		apply_cross(W, n2, yy, yy + N, c, c + N);
+		for (long i = 0; i < M; i++) out[i] = q[i] + dp * c[i];
+	};
+
+	const double bn = dot(Nx, rows, R, R).real();
+	for (long i = 0; i < M; i++) {
+		x[i] = best[i] = 0;
+		r[i] = R[i];
+	}
+	int it = 0, ok = (bn <= 0), restart = 1;
+	double rbest = bn;
+	cplx rho = 1, alpha = 1, omega = 1;
+	while (!ok && (it < maxit)) {
+		it++;
+		if (restart) {
+			for (long i = 0; i < M; i++) r0[i] = p[i] = r[i];
+			rho = dot(Nx, rows, r0, r);
+			restart = 0;
+		}
+		apply(p, y, v);
+		const cplx r0v = dot(Nx, rows, r0, v);
+		if (std::abs(r0v) == 0) break;
+		alpha = rho / r0v;
+		for (long i = 0; i < M; i++) {
+			x[i] += alpha * y[i];
+			r[i] -= alpha * v[i];
+		}
+		if (dot(Nx, rows, r, r).real() <= tol2 * bn) { ok = 1; break; }
+		apply(r, z, t);
+		const double tt = dot(Nx, rows, t, t).real();
+		if (tt == 0) break;
+		omega = dot(Nx, rows, t, r) / tt;
+		for (long i = 0; i < M; i++) {
+			x[i] += omega * z[i];
+			r[i] -= omega * t[i];
+		}
+		const double rn = dot(Nx, rows, r, r).real();
+		if (rn <= tol2 * bn) { ok = 1; break; }
+		if (!(rn < 1e6 * bn)) break;   // 発散・NaN
+		if (rn < rbest) {
+			rbest = rn;
+			for (long i = 0; i < M; i++) best[i] = x[i];
+		}
+		const cplx rho1 = dot(Nx, rows, r0, r);
+		if ((std::norm(rho1) <= 1e-28 * rn * dot(Nx, rows, r0, r0).real()) || (std::abs(omega) == 0)) {
+			restart = 1;
+			continue;
+		}
+		const cplx beta = (rho1 / rho) * (alpha / omega);
+		rho = rho1;
+		for (long i = 0; i < M; i++) p[i] = r[i] + beta * (p[i] - omega * v[i]);
+	}
+	if (!ok) for (long i = 0; i < M; i++) x[i] = best[i];
+	delete[] buf;
+	return ok ? (base + it) : -(base + it);
+}
+
 static int fv_adi(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cplx dp, cplx dm)
 {
 	const wabpm_params Wy = ey_params(W);
@@ -594,10 +674,17 @@ static int fv_adi(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2, cpl
 		}
 		if (dif <= tol2 * nrm) break;
 	}
+	int ret = it;
+	if (it > maxit) {   // 収束しない : 発散した値を次のステップに渡さず、BiCGSTAB で解き直す
+		std::vector<cplx> R(2 * N), x(2 * N);
+		for (size_t i = 0; i < N; i++) { R[i] = Rx[i]; R[N + i] = Ry[i]; }
+		ret = fv_krylov(W, n2, dp, R.data(), x.data(), maxit);
+		for (size_t i = 0; i < N; i++) { Ex[i] = x[i]; Ey[i] = x[N + i]; }
+	}
 
 	delete[] T; delete[] Rx; delete[] Ry;
 	delete[] cx; delete[] cy; delete[] Nxf; delete[] Nyf;
-	return (it <= maxit) ? it : -maxit;
+	return ret;
 }
 
 int wabpm_fv_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *n2)
@@ -646,12 +733,13 @@ static int fv_delta_step(const wabpm_params *W, cplx *Ex, cplx *Ey, const cplx *
 		}
 		if (dif <= tol2 * nrm) break;
 	}
+	const int ret = (it <= maxit) ? it : fv_krylov(W, n2, dp, Rx, Fx, maxit);   // Rx, Ry と Fx, Fy は続きの領域
 	for (long i = 0; i < N; i++) {
 		Ex[i] += Fx[i];
 		Ey[i] += Fy[i];
 	}
 	delete[] buf;
-	return (it <= maxit) ? it : -maxit;
+	return ret;
 }
 
 void wabpm_fv_apply_P(const wabpm_params *W, const cplx *Ex, const cplx *Ey,
