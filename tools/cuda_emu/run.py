@@ -71,6 +71,11 @@ CASES = [
     # 境界のセルの平均化。z で断面が変わる形状 (角錐) では毎回計算し直す
     ("smooth_paraxial", FB, (), ("smooth = 4", "material = 1 2.13 0 1 0", "geometry = 4 43 3e-6 9e-6 0 0 6e-6 6e-6 3e-6 3e-6"), 1e-4),
     ("smooth_fullvec_taper", FV, ("launch",), ("beam = 0.6e-6", "smooth = 4", "taper = 0.8"), 1e-6),
+    # Yee 格子 : 対称境界なし / あり (Ex が偶・奇)、PML、TPA、複素フレーム、増分形と分離しない広角
+    ("yee_gauss_pml", FV, ("launch",), ("beam = 0.6e-6", "pml = 0.4e-6", "yee = 1", "smooth = 4", "frames = 5 complex"), 1e-6),
+    ("yee_sym_modes_tpa", SY, (), ("modes = 2 excite", "yee = 1", "evdamp = 0.1", "tpa = 3 100"), 1e-6),
+    ("yee_sym_anti_wa2", SY, ("symmetry", "launch"),
+     ("symmetry = x anti", "symmetry = y anti", "beam = 0.6e-6", "wideangle = 2", "yee = 1", "tpa = 3 100"), 1e-5),
     ("scalar_wideangle2", FV, ("polarization",), ("wideangle = 2",), 1e-5),
     # 縮退の無い矩形コア : y 偏波の基本モード、斜めの合成、neff が 2 番目のモードの excite。最後は y 偏波がカットオフ (警告)
     ("fullvec_rect_y", FV, ("polarization", "geometry = 3"),

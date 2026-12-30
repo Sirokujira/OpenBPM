@@ -1,0 +1,33 @@
+# OpenBPM sample : Yee 格子の完全ベクトル (yee = 1)
+#
+# 空気中のシリコンの円形細線 (n = 3.48, 直径 0.5 um, 波長 1.55 um)。屈折率差が大きい曲面では、Ex と Ey を
+# 同じ点に置く従来の差分は、格子を細かくしても厳密解に近づかない。yee = 1 は Ex と Ey を半セルずらして置く。
+#
+# 期待される物理挙動 (HE11 の厳密解 neff = 2.754070) :
+#   格子               25 nm    15 nm    9 nm
+#   yee なし          +1.4e-2  +1.6e-2  +2.6e-2   (相対誤差。細かくするほど悪い)
+#   yee = 1           -3e-4    -2e-4    -3e-4
+#   mode 1, 2 の neff は等しく (x / y 偏波)、基本モードで励振するので電力は一定 (出力 / 入力 = 1)。
+#   evdamp = 0.6 は、近軸で運ばれるエバネッセント成分の偽の成長を止める強さ。yee なしでは止まらない。
+OpenBPM 2 2
+title = Yee-grid full-vector BPM (Si nanowire)
+
+xmesh = -0.45e-6 36 0.45e-6
+ymesh = -0.45e-6 36 0.45e-6
+zmesh = 0 100 5e-6
+
+material = 1 12.1104 0 1 0
+geometry = 2 13 -0.25e-6 0.25e-6 -0.25e-6 0.25e-6 0 5e-6
+
+feed = Z 0 0 0 1 0 0
+frequency2 = 1.93414489e14 1.93414489e14 0
+solver = 100 10 1e-3
+abc = 0
+
+refindex = 2.754
+polarization = full
+yee = 1
+smooth = 16
+evdamp = 0.6
+modes = 2 excite
+end

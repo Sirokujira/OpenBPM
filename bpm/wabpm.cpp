@@ -44,7 +44,66 @@ ADI 分離:
 
 typedef std::complex<double> cplx;
 
-// 偏波方向のステンシル重み (pol_dir = 1 なら Stern, 0 なら標準)
+// Yee 格子 (W->yee = 1) の偏波方向の差分。電界の成分 u (x 偏波なら Ex) を i - 1/2 の面に置き、
+//   d/dx[(1/n^2) d(e u)/dx]_{i-1/2} = [D_i - D_{i-1}] / dx,  D_i = (e_{i+1/2} u_{i+1/2} - e_{i-1/2} u_{i-1/2}) / (n^2_i dx)
+// とする。面の比誘電率 e は両側のセルの調和平均 (面に垂直な電界では n^2 E が連続)。
+// D はセル中心の値なので、界が不連続になる所をまたいだ差分や平均が現れない。同じ点に Ex, Ey を置く
+// 従来の式は、高コントラストの曲面で格子を細かくしても厳密解に収束しない。
+// 始端 (idx = 0) の面は領域の端 (鏡像面) そのものに当たる : 対称 (sym = 1) では u_{-1} = u_{1}、反対称 (sym = 2) と
+// 対称境界なし (sym = 0。終端の外側の面と同じく 0 にしないと領域が左右対称にならず、縮退した偏波が傾く) では u_0 = 0
+// (その行と列を切り離し、固有値が導波域に入らないように対角を負にする)
+static const int YEE = 2;   // polx / poly に YEE + sym を入れて Yee 格子の差分を指定する
+
+static inline cplx face_eps(const cplx *n2, long i, long stride, long idx)
+{
+	if (idx == 0) return n2[i];
+	return 2.0 * n2[i - stride] * n2[i] / (n2[i - stride] + n2[i]);
+}
+
+static inline void stencil_yee(int sym, const cplx *n2, long i, long stride, long idx, long num,
+                               const cplx *gm, const cplx *gp, cplx *a, cplx *b, cplx *c)
+{
+	if ((sym != 1) && (idx == 0)) {
+		*a = *c = 0.0;
+		*b = -4.0;
+		return;
+	}
+	const cplx np = n2[i], nm = (idx > 0) ? n2[i - stride] : np;   // 面の両側のセル
+	const cplx e = face_eps(n2, i, stride, idx);
+	cplx wa  = (idx > 0) ? (face_eps(n2, i - stride, stride, idx - 1) / nm) : cplx(0.0);
+	cplx wbm = -e / nm, wbp = -e / np;
+	cplx wc  = (idx < num - 1) ? (face_eps(n2, i + stride, stride, idx + 1) / np) : cplx(0.0);
+	if ((sym != 1) && (idx == 1)) wa = 0.0;
+	if (gm != NULL) {
+		// 面 i の左右のセル中心の伸長係数 : gp[i-1] = 1/(s(cent[i-1]) s(node[i])), gm[i] = 1/(s(cent[i]) s(node[i]))
+		const cplx g1 = (idx > 0) ? gp[idx - 1] : gm[0], g2 = gm[idx];
+		wa *= g1; wbm *= g1; wbp *= g2; wc *= g2;
+	}
+	if ((sym == 1) && (idx == 0)) {
+		wbm = wbp;
+		wc *= 2.0;
+	}
+	*a = wa;
+	*b = wbm + wbp;
+	*c = wc;
+}
+
+// 偏波方向の差分の種類 : 従来の Stern か、Yee 格子 (対称境界の種類つき) か
+static inline int pol_kind(const wabpm_params *W, int pol_dir, int sym)
+{
+	return (pol_dir && W->yee) ? (YEE + sym) : pol_dir;
+}
+
+// 点 (ix, iy) の電界成分に掛かる比誘電率 : Yee 格子では面の値、従来の格子ではセルの値
+static inline cplx eps_at(int polx, int poly, const cplx *n2, long ix, long iy, long Nx)
+{
+	const long i = ix + iy * Nx;
+	if (polx >= YEE) return face_eps(n2, i, 1, ix);
+	if (poly >= YEE) return face_eps(n2, i, Nx, iy);
+	return n2[i];
+}
+
+// 偏波方向のステンシル重み (pol_dir = 1 なら Stern, 0 なら標準, YEE 以上なら Yee 格子)
 //
 // 対角項 b は「-側の面の寄与 bm」と「+側の面の寄与 bp」に分けて持つ。
 // PML (複素座標伸長) 使用時は面ごとに異なる係数 gm/gp を掛けるため、
@@ -56,6 +115,10 @@ static inline void stencil(int pol_dir, const cplx *n2, long i, long stride, lon
                            const cplx *gm, const cplx *gp,
                            cplx *a, cplx *b, cplx *c)
 {
+	if (pol_dir >= YEE) {
+		stencil_yee(pol_dir - YEE, n2, i, stride, idx, num, gm, gp, a, b, c);
+		return;
+	}
 	double wa, wbm, wbp, wc;
 	if (pol_dir) {
 		const double nc = n2[i].real();
@@ -108,6 +171,8 @@ static void adi_explicit(const wabpm_params *W, int polx, int poly,
 	const int    hasSx = (W->symx != 0), hasSy = (W->symy != 0);
 	const double sgnx = (W->symx == 2) ? -1.0 : 1.0;
 	const double sgny = (W->symy == 2) ? -1.0 : 1.0;
+	polx = pol_kind(W, polx, W->symx);
+	poly = pol_kind(W, poly, W->symy);
 
 	// 陽的 y : T = (1 + dm*Py) E
 #ifdef _OPENMP
@@ -122,7 +187,7 @@ static void adi_explicit(const wabpm_params *W, int polx, int poly,
 			if (iy > 0)      lap += a * E[i - Nx];
 			else if (hasSy)  lap += (a * sgny) * E[i];   // 鏡像セル
 			if (iy < Ny - 1) lap += c * E[i + Nx];
-			const cplx V2 = 0.5 * k0 * k0 * (n2[i] - n02);
+			const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 			T[i] = E[i] + dm * (lap * idy2 + V2 * E[i]);
 		}
 	}
@@ -140,7 +205,7 @@ static void adi_explicit(const wabpm_params *W, int polx, int poly,
 			if (ix > 0)      lap += a * T[i - 1];
 			else if (hasSx)  lap += (a * sgnx) * T[i];   // 鏡像セル
 			if (ix < Nx - 1) lap += c * T[i + 1];
-			const cplx V2 = 0.5 * k0 * k0 * (n2[i] - n02);
+			const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 			E[i] = T[i] + dm * (lap * idx2 + V2 * T[i]);
 		}
 	}
@@ -159,6 +224,8 @@ static void adi_implicit(const wabpm_params *W, int polx, int poly,
 	const int    hasSx = (W->symx != 0), hasSy = (W->symy != 0);
 	const double sgnx = (W->symx == 2) ? -1.0 : 1.0;
 	const double sgny = (W->symy == 2) ? -1.0 : 1.0;
+	polx = pol_kind(W, polx, W->symx);
+	poly = pol_kind(W, poly, W->symy);
 
 	// 陰的 x : (1 + dp*Px) E' = E を行毎に Thomas 法で解く
 #ifdef _OPENMP
@@ -175,7 +242,7 @@ static void adi_implicit(const wabpm_params *W, int polx, int poly,
 				const long i = ix + iy * Nx;
 				cplx a, b, c;
 				stencil(polx, n2, i, 1, ix, Nx, W->gxm, W->gxp, &a, &b, &c);
-				const cplx V2 = 0.5 * k0 * k0 * (n2[i] - n02);
+				const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 				const cplx sub  = dp * (a * idx2);
 				cplx       diag = 1.0 + dp * (b * idx2 + V2);
 				const cplx sup  = dp * (c * idx2);
@@ -204,7 +271,7 @@ static void adi_implicit(const wabpm_params *W, int polx, int poly,
 				const long i = ix + iy * Nx;
 				cplx a, b, c;
 				stencil(poly, n2, i, Nx, iy, Ny, W->gym, W->gyp, &a, &b, &c);
-				const cplx V2 = 0.5 * k0 * k0 * (n2[i] - n02);
+				const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 				const cplx sub  = dp * (a * idy2);
 				cplx       diag = 1.0 + dp * (b * idy2 + V2);
 				const cplx sup  = dp * (c * idy2);
@@ -321,6 +388,8 @@ static void apply_diag(const wabpm_params *W, int polx, int poly,
 	const int    hasSx = (W->symx != 0), hasSy = (W->symy != 0);
 	const double sgnx = (W->symx == 2) ? -1.0 : 1.0;
 	const double sgny = (W->symy == 2) ? -1.0 : 1.0;
+	polx = pol_kind(W, polx, W->symx);
+	poly = pol_kind(W, poly, W->symy);
 
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -339,7 +408,7 @@ static void apply_diag(const wabpm_params *W, int polx, int poly,
 			if (iy > 0)      lapy += a * E[i - Nx];
 			else if (hasSy)  lapy += (a * sgny) * E[i];
 			if (iy < Ny - 1) lapy += c * E[i + Nx];
-			out[i] = lapx * idx2 + lapy * idy2 + k0 * k0 * (n2[i] - n02) * E[i];
+			out[i] = lapx * idx2 + lapy * idy2 + k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02) * E[i];
 		}
 	}
 }
@@ -378,10 +447,45 @@ void wabpm_apply_P(const wabpm_params *W, const cplx *E, const cplx *n2, cplx *o
 // (交差項は n が一様な PML 層内では 0)。重みは n^2 の実部を使う (Stern と同じ)。
 // ===================================================================
 
+// Yee 格子の交差項。D (上の stencil_yee) のうち相手の成分による分と d2/dxdy の差を、セル中心で
+//   Dy_ij = [(e_{j+1/2}/n²_ij - 1) Ey_{j+1/2} - (e_{j-1/2}/n²_ij - 1) Ey_{j-1/2}]     (Dx も同様)
+// と求め、Pxy Ey = (Dy_i - Dy_{i-1})/(dx dy), Pyx Ex = (Dx_j - Dx_{j-1})/(dx dy) とする。
+// 鏡像面では Dy は x 方向に Ey と同じパリティ、Dx は y 方向に Ex と同じパリティを持つ
+static void apply_cross_yee(const wabpm_params *W, const cplx *n2,
+                            const cplx *Ex, const cplx *Ey, cplx *cx, cplx *cy)
+{
+	const long Nx = W->Nx;
+	const long Ny = W->Ny;
+	const double s = 1.0 / (W->dx * W->dy);
+	const double fx = (W->symx == 1) ? 2 : 0;   // 始端の行 : Dy_0 - Dy_{-1} = fx Dy_0
+	const double fy = (W->symy == 2) ? 2 : 0;   // Dx_0 - Dx_{-1} = fy Dx_0
+	auto div = [&](const cplx *u, long ix, long iy, long stride, long idx, long num) {
+		const long i = ix + iy * Nx;
+		cplx d = -(face_eps(n2, i, stride, idx) / n2[i] - 1.0) * u[i];
+		if (idx < num - 1) d += (face_eps(n2, i + stride, stride, idx + 1) / n2[i] - 1.0) * u[i + stride];
+		return d;
+	};
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+	for (long iy = 0; iy < Ny; iy++) {
+		for (long ix = 0; ix < Nx; ix++) {
+			const long i = ix + iy * Nx;
+			const cplx dy = div(Ey, ix, iy, Nx, iy, Ny), dx = div(Ex, ix, iy, 1, ix, Nx);
+			cx[i] = s * ((ix > 0) ? (dy - div(Ey, ix - 1, iy, Nx, iy, Ny)) : (fx * dy));
+			cy[i] = s * ((iy > 0) ? (dx - div(Ex, ix, iy - 1, 1, ix, Nx)) : (fy * dx));
+		}
+	}
+}
+
 // 交差項 cx = Pxy Ey, cy = Pyx Ex
 static void apply_cross(const wabpm_params *W, const cplx *n2,
                         const cplx *Ex, const cplx *Ey, cplx *cx, cplx *cy)
 {
+	if (W->yee) {
+		apply_cross_yee(W, n2, Ex, Ey, cx, cy);
+		return;
+	}
 	const long Nx = W->Nx;
 	const long Ny = W->Ny;
 	const double s = 1.0 / (4 * W->dx * W->dy);
@@ -429,6 +533,7 @@ static int has_cross(const wabpm_params *W, const cplx *n2)
 	const double r0 = n2[0].real();
 	for (long i = 1; i < N; i++) {
 		if (n2[i].real() != r0) return 1;
+		if (W->yee && (n2[i].imag() != n2[0].imag())) return 1;   // Yee 格子の重みは複素数
 	}
 	return 0;
 }

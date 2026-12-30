@@ -13,6 +13,7 @@
 
 #include "bpm/bpm_prototype.h"
 #include "bpm/wabpm.h"
+#include "bpm/yee.h"
 
 #include <complex>
 #include <cmath>
@@ -618,6 +619,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             {iABC == 1,                "abc = 1 (PML; BPM は独自の端部吸収体を使用)"},
             {PBCx || PBCy || PBCz,     "pbc"},
             {(BPM.smooth > 1) && (BPM.ripfile[0] != '\0'), "smooth (ripfile には使えない)"},
+            {BPM.yee && ((BPM.pol != 3) || (Nx < 2) || (Ny < 2)), "yee (polarization = full で、x と y が 2 セル以上のときだけ使う)"},
         };
         for (size_t n = 0; n < sizeof(ignored) / sizeof(ignored[0]); n++) {
             if (ignored[n].cond) {
@@ -867,6 +869,16 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     // 完全ベクトル (polarization = full) の Ey 成分。Ex は従来どおり P->E1 / P->Efinal。
     // 未指定時は確保しない (NULL) ので従来の経路には一切影響しない
     const int fullvec = (BPM.pol == 3);
+    // Yee 格子 (yee = 1) : 伝搬とモードの計算では Ex を x = Xn、Ey を y = Yn の面に置く (bpm/yee.h)。
+    // 出力はセル中心の値に直す
+    const int yee = fullvec && BPM.yee && (Nx > 1) && (Ny > 1);
+    const double *XcEx = yee ? Xn : Xc;   // Ex の x 座標
+    const double *YcEy = yee ? Yn : Yc;   // Ey の y 座標
+    if (yee) {
+        sprintf(str, "yee : Ex and Ey are staggered by half a cell (Yee grid)");
+        if (io) fprintf(fp, "%s\n", str);
+        fprintf(stdout, "%s\n", str);
+    }
     // 完全ベクトルの対称境界 : 入力の sym / anti は入射偏波の成分 (0 度なら Ex, 90 度なら Ey) の
     // 対称性。演算子には Ex のパリティを渡す (Ey は逆のパリティになる, bpm/wabpm.cpp)
     const int hasSym = (BPM.symx || BPM.symy);
@@ -1056,6 +1068,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         // 完全ベクトル (pol = 3) の基本モード単独では、まずスカラーのモードを求めてから
         // 完全ベクトルの解に置き換える (下)
         Wm.pol = fullvec ? 0 : BPM.pol;
+        Wm.yee = yee;
         Wm.symx = BPM.symx;   // 対称境界はモード解析にも適用する (未設定だと未初期化)
         Wm.symy = BPM.symy;
         // 完全ベクトル (polarization = full) の高次モード・重ね合わせ :
@@ -1083,6 +1096,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 }
                 double nrm2 = 0;
                 for (long i = 0; i < 2 * Nm; i++) nrm2 += std::norm(sup[i]);
+                if (yee) nrm2 = yee_power(Nx, Ny, [&](long i) { return std::norm(sup[i]); }, [&](long i) { return std::norm(sup[Nm + i]); });
                 const double scale = (nrm2 > 0) ? (volt / sqrt(nrm2)) : 0;
                 double power = 0;
                 for (long i = 0; i < Nm; i++) {
@@ -1090,8 +1104,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     const long iy = i / Nx;
                     const double ph = -(ktx * (Xc[ix] - xc0)) - (kty * (Yc[iy] - yc0));
                     const std::complex<double> r = scale * std::complex<double>(cos(ph), sin(ph));
-                    const std::complex<double> ex = r * sup[i];
-                    const std::complex<double> ey = r * sup[Nm + i];
+                    const double phx = -(ktx * (XcEx[ix] - xc0)) - (kty * (Yc[iy] - yc0)), phy = -(ktx * (Xc[ix] - xc0)) - (kty * (YcEy[iy] - yc0));
+                    const std::complex<double> rx = yee ? (scale * std::complex<double>(cos(phx), sin(phx))) : r;
+                    const std::complex<double> ry = yee ? (scale * std::complex<double>(cos(phy), sin(phy))) : r;
+                    const std::complex<double> ex = rx * sup[i];
+                    const std::complex<double> ey = ry * sup[Nm + i];
                     floatcomplex vx = {(float)ex.real(), (float)ex.imag()};
                     floatcomplex vy = {(float)ey.real(), (float)ey.imag()};
                     P->E1[i] = vx;
@@ -1212,6 +1229,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     const double kty = k0 * P->n_0 * sin(BPM.tilty * DTOR);
                     double nrm2 = 0;
                     for (long i = 0; i < Nm; i++) nrm2 += std::norm(fx[i]) + std::norm(fy[i]);
+                    if (yee) nrm2 = yee_power(Nx, Ny, [&](long i) { return std::norm(fx[i]); }, [&](long i) { return std::norm(fy[i]); });
                     const double scale = (nrm2 > 0) ? (volt / sqrt(nrm2)) : 0;
                     double power = 0;
                     for (long i = 0; i < Nm; i++) {
@@ -1219,8 +1237,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                         const long iy = i / Nx;
                         const double ph = -(ktx * (Xc[ix] - xc0)) - (kty * (Yc[iy] - yc0));
                         const std::complex<double> r = scale * std::complex<double>(cos(ph), sin(ph));
-                        const std::complex<double> ex = r * fx[i];
-                        const std::complex<double> ey = r * fy[i];
+                        const double phx = -(ktx * (XcEx[ix] - xc0)) - (kty * (Yc[iy] - yc0)), phy = -(ktx * (Xc[ix] - xc0)) - (kty * (YcEy[iy] - yc0));
+                        const std::complex<double> rx = yee ? (scale * std::complex<double>(cos(phx), sin(phx))) : r;
+                        const std::complex<double> ry = yee ? (scale * std::complex<double>(cos(phy), sin(phy))) : r;
+                        const std::complex<double> ex = rx * fx[i];
+                        const std::complex<double> ey = ry * fy[i];
                         floatcomplex vx = {(float)ex.real(), (float)ex.imag()};
                         floatcomplex vy = {(float)ey.real(), (float)ey.imag()};
                         P->E1[i] = vx;
@@ -1286,6 +1307,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         Wm.n0 = P->n_0;
         Wm.wideangle = 0;
         Wm.pol = semivec ? BPM.pol : 0;
+        Wm.yee = yee;
         Wm.symx = symxE;
         Wm.symy = symyE;
 
@@ -1333,7 +1355,12 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 double py = 0;   // 和 (|Ex|^2 + |Ey|^2) は 1 に正規化済み
                 for (long i = 0; i < NN2; i++) {
                     py += std::norm(modeFields[(((size_t)m * 2) + 1) * NN2 + i]);
-                }
+                    }
+                    if (yee) {
+                        const std::complex<double> *mx = &modeFields[(size_t)m * 2 * NN2], *my = mx + NN2;
+                        auto ny = [&](long i) { return std::norm(my[i]); };
+                        py = yee_power(Nx, Ny, [](long) { return 0.0; }, ny) / yee_power(Nx, Ny, [&](long i) { return std::norm(mx[i]); }, ny);
+                    }
                 sprintf(str, "mode %d : Ey power fraction = %.6e", m + 1, py);
                 if (io) fprintf(fp, "%s\n", str);
                 fprintf(stdout, "%s\n", str);
@@ -1384,13 +1411,20 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 mmax = MAX(mmax, fullvec ? sqrt(std::norm(mf[i]) + std::norm(mf[NN2 + i]))
                                          : std::abs(mf[i]));
             }
+            if (yee) {   // Ex と Ey の位置が違うので、セルの強度のピークを使う
+                mmax = 0;
+                for (long i = 0; i < NN2; i++) {
+                    mmax = MAX(mmax, sqrt(yee_intensity(Nx, Ny, i % Nx, i / Nx, [&](long k) { return std::norm(mf[k]); },
+                                                        [&](long k) { return std::norm(mf[NN2 + k]); })));
+                }
+            }
             const double scale = (mmax > 0) ? (volt / mmax) : 1;
             double power = 0;
             for (int iy = 0; iy < P->Ny; iy++) {
                 for (int ix = 0; ix < P->Nx; ix++) {
                     const long i = ix + (long)iy * P->Nx;
                     const std::complex<double> a = scale * mf[i];
-                    const double ph = -(ktx * (Xc[ix] - xc0)) - (kty * (Yc[iy] - yc0));
+                    const double ph = -(ktx * (XcEx[ix] - xc0)) - (kty * (Yc[iy] - yc0));
                     const std::complex<double> e =
                         a * std::complex<double>(cos(ph), sin(ph));
                     floatcomplex ef = {(float)e.real(), (float)e.imag()};
@@ -1398,7 +1432,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     power += std::norm(e);
                     if (fullvec) {
                         const std::complex<double> ey =
-                            (scale * mf[NN2 + i]) * std::complex<double>(cos(ph), sin(ph));
+                            (scale * mf[NN2 + i]) * (yee ? std::polar(1.0, -(ktx * (Xc[ix] - xc0)) - (kty * (YcEy[iy] - yc0)))
+                                                         : std::complex<double>(cos(ph), sin(ph)));
                         floatcomplex eyf = {(float)ey.real(), (float)ey.imag()};
                         E1y[i] = eyf;
                         power += std::norm(ey);
@@ -1417,6 +1452,12 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             sprintf(str, "*** warning : modes = ... excite: mode not found (no guided structure or not converged). Falling back to Gaussian.");
             if (io) fprintf(fp, "%s\n", str);
             fprintf(stdout, "%s\n", str);
+        }
+        if (yee && hasSym) {
+            // 鏡像面の上の点は電力への重みが半分 (/trace/overlap の内積用。出力の前に戻す)
+            for (int m = 0; m < nModesFound; m++) {
+                for (long i = 0; i < 2 * NN2; i++) modeFields[(size_t)m * 2 * NN2 + i] *= yee_weight(Nx, Ny, i, symxE, symyE);
+            }
         }
         delete[] n2m;
     }
@@ -1439,7 +1480,29 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 const floatcomplex e = P->E1[i];
                 E1y[i] = e * sa;
                 P->E1[i] = e * ca;
-            }
+                }
+                if (yee && modeLaunched) {   // スカラーのモードで代用したとき
+                    yee_from_cells(Nx, Ny, 1, symxE, P->E1);
+                    yee_from_cells(Nx, Ny, Nx, wabpm_flip_sym(symyE), E1y);
+                }
+                else if (yee) {
+                    // ガウシアンは面の座標で計算し直す (セルの値を平均すると幅が広がる)
+                    const double volt = (NFeed > 0) ? Feed[0].volt : 1;
+                    const double ktx = k0 * P->n_0 * sin(BPM.tiltx * DTOR), kty = k0 * P->n_0 * sin(BPM.tilty * DTOR);
+                    auto gauss = [&](double x, double y, double c) {
+                        const double xd = x - xc0, yd = y - yc0;
+                        const double a = c * volt * exp(-(xd * xd + yd * yd) / (w0 * w0)), ph = -(ktx * xd) - (kty * yd);
+                        floatcomplex e = {(float)(a * cos(ph)), (float)(a * sin(ph))};
+                        return e;
+                    };
+                    for (int iy = 0; iy < Ny; iy++) {
+                        for (int ix = 0; ix < Nx; ix++) {
+                            const long i = ((long)Nx * iy) + ix;   // 領域の端の面では 0 (対称な鏡像面のときを除く)
+                            P->E1[i] = gauss(Xn[ix], Yc[iy], ((ix > 0) || (symxE == 1)) ? ca : 0);
+                            E1y[i]   = gauss(Xc[ix], Yn[iy], ((iy > 0) || (symyE == 2)) ? sa : 0);
+                        }
+                    }
+                }
         }
         double power = 0;
         for (long i = 0; i < (long)P->Nx * P->Ny; i++) {
@@ -1447,6 +1510,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             const floatcomplex ey = E1y[i];
             power += ((double)CREALF(ex) * CREALF(ex)) + ((double)CIMAGF(ex) * CIMAGF(ex))
                    + ((double)CREALF(ey) * CREALF(ey)) + ((double)CIMAGF(ey) * CIMAGF(ey));
+        }
+        if (yee) {
+            auto a2 = [](floatcomplex v) { return ((double)CREALF(v) * CREALF(v)) + ((double)CIMAGF(v) * CIMAGF(v)); };
+            power = yee_power(Nx, Ny, [&](long i) { return a2(P->E1[i]); }, [&](long i) { return a2(E1y[i]); });
         }
         P->precisePower = power;
     }
@@ -1503,6 +1570,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             if (fullvec) {
                 const floatcomplex ey = E0y[i];
                 i2 += ((double)CREALF(ey) * CREALF(ey)) + ((double)CIMAGF(ey) * CIMAGF(ey));
+            }
+            if (yee) {
+                auto a2 = [](floatcomplex v) { return ((double)CREALF(v) * CREALF(v)) + ((double)CIMAGF(v) * CIMAGF(v)); };
+                i2 = yee_intensity(Nx, Ny, i % Nx, i / Nx, [&](long k) { return a2(E0[k]); }, [&](long k) { return a2(E0y[k]); });
             }
             sumI2 += i2 * i2;
         }
@@ -1613,6 +1684,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         W.wideangle = BPM.wideangle;
         W.pol = BPM.pol;
         W.damp = BPM.evdamp;
+        W.yee = yee;
         W.symx = symxE;
         W.symy = symyE;
         // PML (複素座標伸長) : 近軸パスと同じ係数を拡張パスにも渡す
@@ -1649,6 +1721,10 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         int  waMaxIter = 0;      // その反復法の最大反復回数
         // 強度 |E|^2 (完全ベクトルでは |Ex|^2 + |Ey|^2)
         auto inten = [&](long i) {
+            if (yee) {
+                return yee_intensity(Nx, Ny, i % Nx, i / Nx, [&](long k) { return std::norm(Ed[k]); },
+                                     [&](long k) { return std::norm(Ey[k]); });
+            }
             return std::norm(Ed[i]) + ((Ey != NULL) ? std::norm(Ey[i]) : 0.0);
         };
 
@@ -1732,7 +1808,16 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             // TPA (二光子吸収) : E *= exp(-(beta/2)*I*dz), I = |E|^2 [W/m^2]
             // (物理スケーリング済みの界を仮定。強度の減衰率 alpha = beta*I に対し
             //  界には alpha/2 を適用する)
-            if (haveTpa) {
+            if (haveTpa && yee) {
+                // 面の上の界には、両側のセルの吸収の平均を掛ける
+                std::vector<double> q((size_t)Nx * Ny);
+                for (long i = 0; i < (long)Nx * Ny; i++) q[i] = (betaSlice[i] > 0) ? (0.5 * betaSlice[i] * inten(i) * Dz) : 0.0;
+                for (long i = 0; i < (long)Nx * Ny; i++) {
+                    Ed[i] *= exp(-0.5 * (q[i] + q[(i % Nx > 0) ? (i - 1) : i]));
+                    Ey[i] *= exp(-0.5 * (q[i] + q[(i >= Nx) ? (i - Nx) : i]));
+                }
+            }
+            else if (haveTpa) {
                 for (int iy = 0; iy < P->Ny; iy++) {
                     for (int ix = 0; ix < P->Nx; ix++) {
                         const long index = (long)(P->Nx * iy) + ix;
@@ -1766,7 +1851,9 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     // 完全ベクトルでは Ex, Ey を続けた 2N 要素の内積を取る
                     const long NN = (long)P->Nx * P->Ny;
                     computeOverlap(nModesFound, NN * ncomp, modeFields,
-                                   [&](long i) { return (i < NN) ? Ed[i] : Ey[i - NN]; }, &trOverlap[t], ntr);
+                                   [&](long i) {
+                                       return ((i < NN) ? Ed[i] : Ey[i - NN]) * (yee ? yee_weight(Nx, Ny, i, symxE, symyE) : 1.0);
+                                   }, &trOverlap[t], ntr);
                 }
             }
 
@@ -1781,6 +1868,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                     for (long i = 0; i < (long)Nx * Ny; i++) {
                         FramesR[off + i] = (float)Ed[i].real();
                         FramesI[off + i] = (float)Ed[i].imag();
+                        if (yee) {   // セル中心の Ex
+                            const bool last = (i % Nx == Nx - 1);
+                            FramesR[off + i] = (float)(0.5 * (Ed[i].real() + (last ? 0.0 : Ed[i + 1].real())));
+                            FramesI[off + i] = (float)(0.5 * (Ed[i].imag() + (last ? 0.0 : Ed[i + 1].imag())));
+                        }
                     }
                 }
             }
@@ -1814,6 +1906,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
                 floatcomplex e = {(float)Ey[i].real(), (float)Ey[i].imag()};
                 EfinalY[i] = e;
                 py += std::norm(Ey[i]);
+            }
+            if (yee) {
+                py = yee_power(Nx, Ny, [](long) { return 0.0; }, [&](long k) { return std::norm(Ey[k]); });
+                yee_to_cells(Nx, Ny, 1, P->Efinal);
+                yee_to_cells(Nx, Ny, Nx, EfinalY);
             }
             // 分離しない広角では交差項も同じ反復法に含まれる (反復回数はそちらの値)
             sprintf(str, "full-vector : Ey power fraction at z_end = %.6e"
@@ -2275,7 +2372,11 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             for (int c = 0; c < ncomp; c++) {
             for (long i = 0; i < NN2; i++) {
                 tmp[i] = (float)modeFields[(((size_t)m * ncomp) + c) * NN2 + i].real();
-            }
+                }
+                if (yee) {   // 鏡像面の重みを戻し、セル中心の値にする
+                    for (long i = 0; hasSym && (i < NN2); i++) tmp[i] /= (float)yee_weight(Nx, Ny, (c * NN2) + i, symxE, symyE);
+                    yee_to_cells(Nx, Ny, (c == 0) ? 1 : Nx, tmp);
+                }
             hsize_t mdims[2] = {(hsize_t)P->Ny, (hsize_t)P->Nx};
             sprintf(dsname, (c == 0) ? "mode%d" : "mode%d_y", m + 1);
             dataspace_id = H5Screate_simple(2, mdims, NULL);

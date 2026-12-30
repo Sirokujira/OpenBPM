@@ -39,7 +39,7 @@ static const struct { const char *key, *type; int nmax; } Keyword[] = {
 	{"solver", "iid"}, {"timestep", "d"}, {"pulsewidth", "d"}, {"plot3dgeom", "i"},
 	// BPM
 	{"beam", "ddd", 3}, {"refindex", "d", 1}, {"bend", "ddd", 3}, {"polarization", "", 2}, {"wideangle", "", 1},
-	{"evdamp", "", 1}, {"smooth", "i", 1}, {"beamtilt", "dd", 2}, {"frames", "is", 2}, {"taper", "d", 1}, {"twist", "d", 1},
+	{"evdamp", "", 1}, {"smooth", "i", 1}, {"yee", "i", 1}, {"beamtilt", "dd", 2}, {"frames", "is", 2}, {"taper", "d", 1}, {"twist", "d", 1},
 	{"ripfile", "", 1}, {"pml", "dd", 2}, {"symmetry", "", 2}, {"modes", "is", 2}, {"launch", ""},
 	{"wlsweep", "i", 1}, {"tpa", "id", 2}, {"powersweep", "ddi", 4},
 	// 後処理用 (obpm_post が読む)
@@ -166,6 +166,7 @@ int input_data(FILE *fp)
 	BPM.wideangle = 0;
 	BPM.evdamp = 0;     // エバネッセント成分の減衰 (0 = なし)
 	BPM.smooth = 0;     // 境界のセルの平均化 (0 = なし)
+	BPM.yee = 0;        // 完全ベクトルの Yee 格子 (0 = 使わない)
 	BPM.tiltx = BPM.tilty = 0;
 	BPM.frames = 0;   // 0 = スナップショット記録なし
 	BPM.framesComplex = 0;
@@ -735,6 +736,14 @@ int input_data(FILE *fp)
 				return 1;
 			}
 			BPM.smooth = (int)v;
+		}
+		else if (!strcmp(strkey, "yee")) {
+			// yee = <0|1> : 完全ベクトルの Ex, Ey を半セルずらした格子 (Yee 格子) に置く
+			if (strcmp(token[2], "0") && strcmp(token[2], "1")) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			BPM.yee = atoi(token[2]);
 		}
 		else if (!strcmp(strkey, "beamtilt")) {
 			// beamtilt = <theta_x[deg]> [<theta_y[deg]>] : 入射ビームの傾き
