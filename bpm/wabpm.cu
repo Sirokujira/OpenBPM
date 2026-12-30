@@ -667,7 +667,7 @@ static int fv_fixed_point(struct wabpm_gpu *G, const cplxd *R, cplxd *F, cplxd *
 static int unsplit_step(struct wabpm_gpu *G)
 {
 	const size_t M = G->M;
-	const int    maxit = 500;
+	const int    maxit = 1000;
 	const double tol2  = 1e-20;   // 相対残差 1e-10 の 2 乗
 	const cplxd  dp = G->D.dp, dm = G->D.dm;
 	cplxd *x  = G->d_E;
