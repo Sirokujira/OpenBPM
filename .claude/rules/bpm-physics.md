@@ -15,7 +15,7 @@ paths:
   伝搬計算へ渡す前に虚部の符号を反転する (`-CIMAGF(nm)`)。
 - 比誘電率→屈折率: `n = sqrt(epsr)`、導電率は `ni = sigma/(2*omega*eps0*nr)` 相当で虚部へ。
 - TPA: 強度減衰率 alpha = beta*I に対し **界には alpha/2** を適用
-  (`E *= exp(-(beta/2)*I*dz)`)。単位変換 1 cm/GW = 1e-11 m/W。
+  (`E *= 1/sqrt(1 + beta*I*dz)`。`dI/dz = -beta*I^2` の厳密解)。単位変換 1 cm/GW = 1e-11 m/W。
 - 物理スケーリング: `tpa`/`powersweep` 指定時のみ `∫∫|E|^2 dA = P_in [W]` に正規化。
   未指定時は無次元の界 (後方互換を壊さない)。
 - 座標: 格子中心原点 `x = dx*(ix - (Nx-1)/2)`。配列は行優先 `[iy*Nx + ix]`。
