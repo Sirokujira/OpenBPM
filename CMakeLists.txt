@@ -735,6 +735,13 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --workdir "${CMAKE_BINARY_DIR}/smooth_test")
 
+        # 完全ベクトルの Yee 格子 (yee) : シリコン細線の厳密解、対称境界、従来の格子との比較
+        add_test(NAME yee_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_yee.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/yee_test")
+
         # 使用メモリ : z の段数に比例する FDTD 用の 3 次元配列を確保しないこと
         add_test(NAME memory_check
                  COMMAND ${Python3_EXECUTABLE}

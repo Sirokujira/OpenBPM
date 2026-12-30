@@ -46,6 +46,7 @@ struct wabpm_dev {
 	double sgnx, sgny;
 	// PML (複素座標伸長) : 面ごとの伸長係数の逆数 (デバイス配列, NULL = 無効)
 	const cplxd *gxm, *gxp, *gym, *gyp;
+	int    yee;                 // 1 = Ex, Ey を半セルずらした格子 (完全ベクトル)
 };
 
 struct wabpm_gpu {
@@ -67,6 +68,56 @@ struct wabpm_gpu {
 	int    unsplit; // 1 = 分離しない Pade(1,1) (wideangle = 2)
 };
 
+// Yee 格子の差分 (CPU 版 bpm/wabpm.cpp の face_eps / stencil_yee / eps_at と同じ式。説明はそちら)
+#define YEE 2   // polx / poly に YEE + sym を入れて指定する
+
+__device__ __forceinline__
+static cplxd dface_eps(const cplxd *n2, long i, long stride, long idx)
+{
+	if (idx == 0) return n2[i];
+	return 2.0 * n2[i - stride] * n2[i] / (n2[i - stride] + n2[i]);
+}
+
+__device__ __forceinline__
+static void dstencil_yee(int sym, const cplxd *n2, long i, long stride, long idx, long num,
+                         const cplxd *gm, const cplxd *gp, cplxd *a, cplxd *b, cplxd *c)
+{
+	if ((sym != 1) && (idx == 0)) {
+		*a = cplxd(0.0, 0.0);
+		*c = cplxd(0.0, 0.0);
+		*b = cplxd(-4.0, 0.0);
+		return;
+	}
+	const cplxd np = n2[i], nm = (idx > 0) ? n2[i - stride] : np;   // 面の両側のセル
+	const cplxd e = dface_eps(n2, i, stride, idx);
+	cplxd wa(0.0, 0.0), wc(0.0, 0.0);
+	if (idx > 0)       wa = dface_eps(n2, i - stride, stride, idx - 1) / nm;
+	cplxd wbm = -e / nm, wbp = -e / np;
+	if (idx < num - 1) wc = dface_eps(n2, i + stride, stride, idx + 1) / np;
+	if ((sym != 1) && (idx == 1)) wa = cplxd(0.0, 0.0);
+	if (gm != NULL) {
+		const cplxd g1 = (idx > 0) ? gp[idx - 1] : gm[0], g2 = gm[idx];
+		wa *= g1; wbm *= g1; wbp *= g2; wc *= g2;
+	}
+	if ((sym == 1) && (idx == 0)) {
+		wbm = wbp;
+		wc *= 2.0;
+	}
+	*a = wa;
+	*b = wbm + wbp;
+	*c = wc;
+}
+
+// 点 (ix, iy) の電界成分に掛かる比誘電率
+__device__ __forceinline__
+static cplxd deps_at(const struct wabpm_dev &D, const cplxd *n2, long ix, long iy)
+{
+	const long i = ix + iy * (long)D.Nx;
+	if (D.polx >= YEE) return dface_eps(n2, i, 1, ix);
+	if (D.poly >= YEE) return dface_eps(n2, i, D.Nx, iy);
+	return n2[i];
+}
+
 // 偏波方向のステンシル重み (pol = 1 なら Stern, 0 なら標準ラプラシアン)
 // 対角項は -側/+側の面の寄与に分けて持ち、PML 使用時は面ごとの係数 gm/gp を
 // 掛ける (CPU 版 bpm/wabpm.cpp の stencil() と同一規約)。
@@ -75,6 +126,10 @@ static void dstencil(int pol, const cplxd *n2, long i, long stride, long idx, lo
                      const cplxd *gm, const cplxd *gp,
                      cplxd *a, cplxd *b, cplxd *c)
 {
+	if (pol >= YEE) {
+		dstencil_yee(pol - YEE, n2, i, stride, idx, num, gm, gp, a, b, c);
+		return;
+	}
 	double wa, wbm, wbp, wc;
 	if (pol) {
 		const double nc = n2[i].real();
@@ -116,7 +171,7 @@ static void k_explicit_y(struct wabpm_dev D, const cplxd *E, cplxd *T, const cpl
 		if (iy > 0)          lap += a * E[i - D.Nx];
 		else if (D.hasSy)    lap += (a * D.sgny) * E[i];   // 鏡像セル
 		if (iy < D.Ny - 1)   lap += c * E[i + D.Nx];
-		const cplxd V2 = 0.5 * D.k0 * D.k0 * (n2[i] - D.n02);
+		const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, i % D.Nx, iy) - D.n02);
 		T[i] = E[i] + D.dm * (lap * D.idy2 + V2 * E[i]);
 	}
 }
@@ -134,7 +189,7 @@ static void k_explicit_x(struct wabpm_dev D, cplxd *E, const cplxd *T, const cpl
 		if (ix > 0)          lap += a * T[i - 1];
 		else if (D.hasSx)    lap += (a * D.sgnx) * T[i];   // 鏡像セル
 		if (ix < D.Nx - 1)   lap += c * T[i + 1];
-		const cplxd V2 = 0.5 * D.k0 * D.k0 * (n2[i] - D.n02);
+		const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, ix, i / D.Nx) - D.n02);
 		E[i] = T[i] + D.dm * (lap * D.idx2 + V2 * T[i]);
 	}
 }
@@ -150,7 +205,7 @@ static void k_implicit_x(struct wabpm_dev D, cplxd *E, const cplxd *n2, cplxd *c
 			const long i = ix + iy * (long)D.Nx;
 			cplxd a, b, c;
 			dstencil(D.polx, n2, i, 1, ix, D.Nx, D.gxm, D.gxp, &a, &b, &c);
-			const cplxd V2 = 0.5 * D.k0 * D.k0 * (n2[i] - D.n02);
+			const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, ix, iy) - D.n02);
 			const cplxd sub  = D.dp * (a * D.idx2);
 			cplxd       diag = 1.0 + D.dp * (b * D.idx2 + V2);
 			const cplxd sup  = D.dp * (c * D.idx2);
@@ -181,7 +236,7 @@ static void k_implicit_y(struct wabpm_dev D, cplxd *E, const cplxd *n2, cplxd *c
 			const long i = ix + iy * (long)D.Nx;
 			cplxd a, b, c;
 			dstencil(D.poly, n2, i, D.Nx, iy, D.Ny, D.gym, D.gyp, &a, &b, &c);
-			const cplxd V2 = 0.5 * D.k0 * D.k0 * (n2[i] - D.n02);
+			const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, ix, iy) - D.n02);
 			const cplxd sub  = D.dp * (a * D.idy2);
 			cplxd       diag = 1.0 + D.dp * (b * D.idy2 + V2);
 			const cplxd sup  = D.dp * (c * D.idy2);
@@ -220,7 +275,7 @@ static void k_apply_P(struct wabpm_dev D, const cplxd *E, cplxd *T, const cplxd 
 		if (iy > 0)          lapy += a * E[i - D.Nx];
 		else if (D.hasSy)    lapy += (a * D.sgny) * E[i];
 		if (iy < D.Ny - 1)   lapy += c * E[i + D.Nx];
-		T[i] = s * (lapx * D.idx2 + lapy * D.idy2 + D.k0 * D.k0 * (n2[i] - D.n02) * E[i]);
+		T[i] = s * (lapx * D.idx2 + lapy * D.idy2 + D.k0 * D.k0 * (deps_at(D, n2, ix, iy) - D.n02) * E[i]);
 	}
 }
 
@@ -260,6 +315,34 @@ static void k_cross(struct wabpm_dev D, const cplxd *n2, const cplxd *Ex, const 
 	}
 }
 
+// Yee 格子の交差項 (CPU 版 apply_cross_yee)
+__device__ __forceinline__
+static cplxd dyee_div(const cplxd *n2, const cplxd *u, long i, long stride, long idx, long num)
+{
+	cplxd d = -(dface_eps(n2, i, stride, idx) / n2[i] - 1.0) * u[i];
+	if (idx < num - 1) d += (dface_eps(n2, i + stride, stride, idx + 1) / n2[i] - 1.0) * u[i + stride];
+	return d;
+}
+
+__global__
+static void k_cross_yee(struct wabpm_dev D, const cplxd *n2, const cplxd *Ex, const cplxd *Ey,
+                        cplxd *cx, cplxd *cy)
+{
+	const long Nx = D.Nx, N = Nx * D.Ny;
+	const double fx = (D.hasSx && (D.sgnx > 0)) ? 2.0 : 0.0;
+	const double fy = (D.hasSy && (D.sgny < 0)) ? 2.0 : 0.0;
+	for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < N; i += gridDim.x * (long)blockDim.x) {
+		const long ix = i % Nx;
+		const long iy = i / Nx;
+		const cplxd dy = dyee_div(n2, Ey, i, Nx, iy, D.Ny), dx = dyee_div(n2, Ex, i, 1, ix, Nx);
+		cplxd ax = fx * dy, ay = fy * dx;
+		if (ix > 0) ax = dy - dyee_div(n2, Ey, i - 1, Nx, iy, D.Ny);
+		if (iy > 0) ay = dx - dyee_div(n2, Ex, i - Nx, 1, ix, Nx);
+		cx[i] = D.idxdy * ax;
+		cy[i] = D.idxdy * ay;
+	}
+}
+
 // ベクトル演算 : out = a*x + b*y  (out は x, y と同じ配列でもよい)
 __global__
 static void k_lin(long N, cplxd *out, cplxd a, const cplxd *x, cplxd b, const cplxd *y)
@@ -291,6 +374,38 @@ static void k_multiplier(struct wabpm_dev D, cplxd *E, const float *mult)
 	}
 }
 
+// セル i の強度 |E|^2 (Yee 格子では両側の面の平均)
+__device__ __forceinline__
+static double dinten(const struct wabpm_dev &D, const cplxd *E, const cplxd *Ey, long i)
+{
+	if (D.yee) {
+		const long ix = i % D.Nx, iy = i / D.Nx;
+		return 0.5 * (thrust::norm(E[i]) + ((ix < D.Nx - 1) ? thrust::norm(E[i + 1]) : 0.0)
+		            + thrust::norm(Ey[i]) + ((iy < D.Ny - 1) ? thrust::norm(Ey[i + D.Nx]) : 0.0));
+	}
+	return thrust::norm(E[i]) + ((Ey != NULL) ? thrust::norm(Ey[i]) : 0.0);
+}
+
+// Yee 格子の TPA : セルごとの吸収 q を求めてから、面の上の界に両側のセルの平均を掛ける
+__global__
+static void k_tpa_yee_rate(struct wabpm_dev D, const cplxd *E, const cplxd *Ey, const float *beta, double dz, cplxd *q)
+{
+	const long N = (long)D.Nx * D.Ny;
+	for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < N; i += gridDim.x * (long)blockDim.x) {
+		q[i] = cplxd((beta[i] > 0) ? (0.5 * beta[i] * dinten(D, E, Ey, i) * dz) : 0.0, 0.0);
+	}
+}
+
+__global__
+static void k_tpa_yee(struct wabpm_dev D, cplxd *E, cplxd *Ey, const cplxd *q)
+{
+	const long N = (long)D.Nx * D.Ny;
+	for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < N; i += gridDim.x * (long)blockDim.x) {
+		E[i]  *= exp(-0.5 * (q[i].real() + q[(i % D.Nx > 0) ? (i - 1) : i].real()));
+		Ey[i] *= exp(-0.5 * (q[i].real() + q[(i >= D.Nx) ? (i - D.Nx) : i].real()));
+	}
+}
+
 // 二光子吸収 (TPA) : E *= exp(-(beta/2)*I*dz), I = |E|^2 [W/m^2]
 // (物理スケーリング済みの界を仮定。強度の減衰率 alpha = beta*I に対し界には alpha/2)
 __global__
@@ -319,7 +434,7 @@ static void k_trace(struct wabpm_dev D, const cplxd *E, const cplxd *Ey, const d
 	for (long i = blockIdx.x * (long)blockDim.x + threadIdx.x; i < N; i += gridDim.x * (long)blockDim.x) {
 		const long ix = i % D.Nx;
 		const long iy = i / D.Nx;
-		const double iv = thrust::norm(E[i]) + ((Ey != NULL) ? thrust::norm(Ey[i]) : 0.0);
+		const double iv = dinten(D, E, Ey, i);
 		s   += iv;
 		sx  += xc[ix] * iv;
 		sy  += yc[iy] * iv;
@@ -354,6 +469,7 @@ struct wabpm_gpu *wabpm_gpu_create(const wabpm_params *W,
 	G->D.sgnx = (W->symx == 2) ? -1.0 : 1.0;
 	G->D.sgny = (W->symy == 2) ? -1.0 : 1.0;
 	G->fv = (W->pol == WABPM_POL_FULL);
+	G->D.yee = G->fv && W->yee;
 	G->unsplit = (W->wideangle == 2);
 	// damp (エバネッセント成分の減衰) は CPU 版 bpm/wabpm.cpp の step_coef と同じ式
 	const double damp_b = 0.5 * W->damp;
@@ -427,7 +543,11 @@ void wabpm_gpu_tpa(struct wabpm_gpu *G, const float *beta_host, double dz)
 	WABPM_CHECK(cudaMemcpy(G->d_beta, beta_host, G->N * sizeof(float), cudaMemcpyHostToDevice));
 	const int tpb = 256;
 	const int nbe = (int)((G->N + tpb - 1) / tpb);
-	k_tpa <<<nbe, tpb>>>(G->D, G->d_E, (G->fv ? G->d_E + G->N : NULL), G->d_beta, dz);
+	if (G->D.yee) {
+		k_tpa_yee_rate <<<nbe, tpb>>>(G->D, G->d_E, G->d_E + G->N, G->d_beta, dz, G->d_T);
+		k_tpa_yee <<<nbe, tpb>>>(G->D, G->d_E, G->d_E + G->N, G->d_T);
+	}
+	else k_tpa <<<nbe, tpb>>>(G->D, G->d_E, (G->fv ? G->d_E + G->N : NULL), G->d_beta, dz);
 	WABPM_CHECK(cudaGetLastError());
 	WABPM_CHECK(cudaDeviceSynchronize());
 }
@@ -450,6 +570,8 @@ static struct wabpm_dev comp_dev(const struct wabpm_gpu *G, int comp)
 			D.sgnx = -D.sgnx;
 			D.sgny = -D.sgny;
 		}
+		if (D.yee && (comp == 0)) D.polx = YEE + (!D.hasSx ? 0 : (D.sgnx < 0) ? 2 : 1);
+		if (D.yee && (comp == 1)) D.poly = YEE + (!D.hasSy ? 0 : (D.sgny < 0) ? 2 : 1);
 	}
 	return D;
 }
@@ -500,6 +622,10 @@ static cplxd dot(struct wabpm_gpu *G, const cplxd *a, const cplxd *b)
 // out = C v (交差項のみ。out は v と別の配列)
 static void apply_cross(struct wabpm_gpu *G, const cplxd *v, cplxd *out)
 {
+	if (G->D.yee) {
+		k_cross_yee <<<nblk(G->N, TPB), TPB>>>(G->D, G->d_n2, v, v + G->N, out, out + G->N);
+		return;
+	}
 	k_cross <<<nblk(G->N, TPB), TPB>>>(G->D, G->d_n2, v, v + G->N, out, out + G->N);
 }
 
@@ -645,7 +771,10 @@ int wabpm_gpu_step(struct wabpm_gpu *G, const wabpm_cplx *n2_host)
 	else if (G->fv) {
 		// 交差項は一様媒質でのみ 0 になる (CPU 版 has_cross)
 		int cross = 0;
-		for (size_t i = 1; (i < G->N) && !cross; i++) cross = (n2_host[i].real() != n2_host[0].real());
+		for (size_t i = 1; (i < G->N) && !cross; i++) {
+			cross = (n2_host[i].real() != n2_host[0].real())
+			     || (G->D.yee && (n2_host[i].imag() != n2_host[0].imag()));   // Yee 格子の重みは複素数
+		}
 		if (cross) {
 			// R = (1 + dm D) E + dm C E、初期推定は E
 			cplxd *R = G->d_V, *W1 = R + M, *W2 = R + 2 * M;

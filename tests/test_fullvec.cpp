@@ -44,6 +44,10 @@ test_fullvec.cpp
   1 次精度になる。本テストの階段近似 (サブピクセル平均なし) では dx = 0.05um で
   +2.7e-3 なので許容を 4e-3 とする (偏波補正 0.049 の 8%、半ベクトルの誤差 5.4e-3 未満)。
 
+Yee 格子 (yee = 1, テスト 14) : 空気中のシリコン細線 (n = 3.48) の HE11 / TE01 / HE21 / TM01 を厳密解と比べる。
+  セル平均した屈折率で、同じ点に Ex, Ey を置く従来の式は格子を細かくすると誤差が増える (直径 500nm で
+  +1.4 -> +2.6%)。Yee 格子では 0.1% 以下で、鏡像面・吸収・伝搬も合わせて確かめる。
+
 失敗が 1 件でもあれば終了コード 1 を返す (CTest 連携用)。
 */
 
@@ -531,7 +535,7 @@ int main(void)
         P.n0 = nfv;
         P.wideangle = 0;
         P.dz = 0.1e-6;
-        P.damp = 0.1;
+        P.damp = 0.6;   // シリコン細線で偽の成長が止まる強さ (ReadMe の evdamp)
         std::vector<cplx> Px = Ex, Py = Ey;
         double p0 = 0, p1 = 0;
         for (int s = 0; s < 100; s++) wabpm_fv_step(&P, &Px[0], &Py[0], &n2[0]);
@@ -747,6 +751,153 @@ int main(void)
             }
             std::snprintf(det, sizeof(det), "max residual %.1e", maxres);
             check_true("semi-vector modes are eigenfunctions", maxres < 1e-8, det);
+        }
+    }
+
+    // --- 14. Yee 格子 (yee = 1) ---
+    // 円の内側の面積比で比誘電率を平均したセルを使う (入力の smooth と同じ)
+    {
+        auto disk = [](int Mx, int My, double d, double a, double e1, double e2, bool quarter) {
+            std::vector<cplx> e((size_t)Mx * My);
+            const int ns = 32;
+            for (int iy = 0; iy < My; iy++) for (int ix = 0; ix < Mx; ix++) {
+                int c = 0;
+                for (int k = 0; k < ns * ns; k++) {
+                    const double x = (ix - (quarter ? 0 : Mx / 2.0) + ((k % ns) + 0.5) / ns) * d;
+                    const double y = (iy - (quarter ? 0 : My / 2.0) + ((k / ns) + 0.5) / ns) * d;
+                    c += (x * x + y * y < a * a);
+                }
+                e[(size_t)iy * Mx + ix] = e2 + (e1 - e2) * c / (double)(ns * ns);
+            }
+            return e;
+        };
+        char det[256];
+        const double e1 = 3.48 * 3.48;
+
+        // (a) 一様媒質では従来の格子と同じ差分 (標準のラプラシアン) になる
+        {
+            const int Mx = 24, My = 20;
+            const size_t NN = (size_t)Mx * My;
+            std::vector<cplx> n2u(NN, cplx(2.1, -0.01)), ex(NN), ey(NN), p1(NN), p2(NN), q1(NN), q2(NN);
+            for (size_t i = 0; i < NN; i++) { ex[i] = cplx(std::sin(1.0 + i), std::cos(2.0 * i)); ey[i] = cplx(std::cos(3.0 * i), 0.3); }
+            for (int k = 0; k < My; k++) ex[(size_t)k * Mx] = 0.0;   // 領域の端の面
+            for (int k = 0; k < Mx; k++) ey[k] = 0.0;
+            wabpm_params Q;
+            setup(&Q, Mx, dx, k0, 1.3);
+            Q.Ny = My;
+            wabpm_fv_apply_P(&Q, &ex[0], &ey[0], &n2u[0], &p1[0], &p2[0]);
+            Q.yee = 1;
+            wabpm_fv_apply_P(&Q, &ex[0], &ey[0], &n2u[0], &q1[0], &q2[0]);
+            double e = 0, m = 0;
+            for (size_t i = 0; i < NN; i++) {
+                if (i % Mx > 0)      e = std::max(e, std::abs(p1[i] - q1[i]));
+                if (i >= (size_t)Mx) e = std::max(e, std::abs(p2[i] - q2[i]));
+                m = std::max(m, std::abs(p1[i]));
+            }
+            std::snprintf(det, sizeof(det), "max relative diff %.1e", e / m);
+            check_true("yee : uniform medium = standard Laplacian", e < 1e-12 * m, det);
+        }
+
+        // (b) シリコン細線 (直径 500nm) の HE11。格子を細かくしても誤差が増えない
+        const Fiber s5 = {3.48, 1.0, 0.25e-6, k0};
+        const double x5 = largest_root(s5, he1_eq);
+        for (int N5 = 36; N5 <= 60; N5 += 24) {
+            const double d = 0.9e-6 / N5;
+            const std::vector<cplx> e = disk(N5, N5, d, s5.a, e1, 1.0, false);
+            double v[2][2] = {{0}};
+            for (int y = 0; y < 2; y++) {
+                wabpm_params Q;
+                setup(&Q, N5, d, k0, 2.5);
+                Q.yee = y;
+                std::vector<cplx> md(e.size() * 4);
+                wabpm_fv_find_modes(&Q, &e[0], 2, 500, 1e-9, &md[0], v[y]);
+            }
+            std::snprintf(det, sizeof(det), "exact %.5f, error x %+.1e, y %+.1e (collocated %+.1e)", x5,
+                          v[1][0] / x5 - 1, v[1][1] / x5 - 1, v[0][0] / x5 - 1);
+            check_true("yee : Si wire HE11, dx = " + std::to_string((int)(d * 1e9 + 0.5)) + "nm",
+                       (std::fabs(v[1][0] / x5 - 1) < 1e-3) && (std::fabs(v[1][0] - v[1][1]) < 1e-6) && (v[0][0] / x5 - 1 > 1e-2), det);
+        }
+
+        // (c) 高次モードと鏡像面 : 直径 800nm、全領域と 1/4 領域
+        {
+            const Fiber s8 = {3.48, 1.0, 0.4e-6, k0};
+            const double x8[4] = {largest_root(s8, he1_eq), largest_root(s8, te0_eq), largest_root(s8, he2_eq), largest_root(s8, tm0_eq)};
+            const int F = 72, H = F / 2;
+            const double d = 1.8e-6 / F;   // 半セル分の領域の端の違いが neff に出ない広さ
+            const std::vector<cplx> e = disk(F, F, d, s8.a, e1, 1.0, false), h = disk(H, H, d, s8.a, e1, 1.0, true);
+            wabpm_params Q;
+            setup(&Q, F, d, k0, 3.0);
+            Q.yee = 1;
+            std::vector<cplx> md(e.size() * 12);
+            double v[6] = {0};
+            const int nf = wabpm_fv_find_modes(&Q, &e[0], 6, 500, 1e-9, &md[0], v);
+            // 順番 : HE11 x2, TE01, HE21 x2 (正方格子で分裂), TM01 の neff を大きさで対応させる
+            double er = 0;
+            const double ref[6] = {x8[0], x8[0], x8[1], x8[2], x8[2], x8[3]};
+            std::vector<double> rs(ref, ref + 6);
+            std::sort(rs.rbegin(), rs.rend());
+            for (int j = 0; j < 6; j++) er = std::max(er, std::fabs(v[j] / rs[j] - 1));
+            std::snprintf(det, sizeof(det), "found %d, HE11 %.5f TE01 %.5f HE21 %.5f TM01 %.5f, max rel. error %.1e",
+                          nf, x8[0], x8[1], x8[2], x8[3], er);
+            check_true("yee : HE11 / TE01 / HE21 / TM01 of Si wire", (nf == 6) && (er < 5e-3), det);
+            static const int cls[4][3] = {{1, 1, 1}, {2, 2, 1}, {1, 2, 2}, {2, 1, 2}};
+            double em = 0;
+            int total = 0;
+            for (int c = 0; c < 4; c++) {
+                wabpm_params G = Q;
+                G.Nx = G.Ny = H;
+                G.symx = cls[c][0];
+                G.symy = cls[c][1];
+                double w[2] = {0};
+                std::vector<cplx> hm(h.size() * 4);
+                const int nh = wabpm_fv_find_modes(&G, &h[0], cls[c][2], 500, 1e-9, &hm[0], w);
+                total += nh;
+                for (int j = 0; j < nh; j++) {
+                    double b = 1;
+                    for (int k = 0; k < 6; k++) b = std::min(b, std::fabs(v[k] - w[j]));
+                    em = std::max(em, b);
+                }
+            }
+            std::snprintf(det, sizeof(det), "%d modes in 4 parities, max diff to full domain %.1e", total, em);
+            check_true("yee : mirror planes", (total == 6) && (em < 1e-8), det);
+        }
+
+        // (d) 伝搬 (近軸, n0 = neff) : モードの形と電力を保ち、コアの弱い吸収で exp(2 k0 Im(neff) z) で減衰する。
+        //     Im(neff) = Im(e1) d(neff^2)/d(n1^2) / (2 neff) は厳密解の固有値方程式から求める
+        {
+            const int N5 = 36;
+            const double d = 0.9e-6 / N5, ei = 1e-3, L = 20e-6;
+            const std::vector<cplx> e = disk(N5, N5, d, s5.a, e1, 1.0, false);
+            wabpm_params Q;
+            setup(&Q, N5, d, k0, 2.5);
+            Q.yee = 1;
+            const size_t NN = e.size();
+            std::vector<cplx> md(NN * 2);
+            double v = 0;
+            wabpm_fv_find_modes(&Q, &e[0], 1, 500, 1e-9, &md[0], &v);
+            const Fiber up = {std::sqrt(e1 * 1.001), 1.0, s5.a, k0}, dn = {std::sqrt(e1 * 0.999), 1.0, s5.a, k0};
+            const double vu = largest_root(up, he1_eq), vd = largest_root(dn, he1_eq);
+            const double slope = (vu * vu - vd * vd) / (0.002 * e1);
+            for (int lossy = 0; lossy < 2; lossy++) {
+                std::vector<cplx> g(e), ex(md.begin(), md.begin() + NN), ey(md.begin() + NN, md.end());
+                if (lossy) for (size_t i = 0; i < NN; i++) g[i] -= cplx(0, ei * (e[i].real() - 1) / (e1 - 1));
+                wabpm_params P = Q;
+                P.n0 = v;
+                P.dz = 0.05e-6;
+                P.damp = 0.6;   // シリコン細線で偽の成長が止まる強さ (ReadMe の evdamp)
+                int bad = 0;
+                for (int k = 0; k < (int)(L / P.dz + 0.5); k++) bad += (wabpm_fv_step(&P, &ex[0], &ey[0], &g[0]) < 0);
+                double pw = 0;
+                cplx ov = 0;
+                for (size_t i = 0; i < NN; i++) {
+                    pw += std::norm(ex[i]) + std::norm(ey[i]);
+                    ov += std::conj(md[i]) * ex[i] + std::conj(md[NN + i]) * ey[i];
+                }
+                const double want = lossy ? std::exp(-k0 * ei * slope / v * L) : 1.0;
+                std::snprintf(det, sizeof(det), "P = %.6f (expected %.6f), overlap %.8f, not converged %d", pw, want, std::norm(ov) / pw, bad);
+                check_true(lossy ? "yee : absorption of the mode" : "yee : lossless propagation of the mode",
+                           (std::fabs(pw - want) < (lossy ? 0.03 * (1 - want) : 1e-6)) && (std::norm(ov) / pw > 1 - 1e-6) && !bad, det);
+            }
         }
     }
 

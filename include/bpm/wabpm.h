@@ -38,6 +38,10 @@ struct wabpm_params {
 	const std::complex<double> *gyp = nullptr;
 	// エバネッセント成分の減衰係数 β (無次元, 0 = なし)。bpm/wabpm.cpp の step_coef 参照
 	double damp = 0;
+	// 1 = Ex, Ey を半セルずらした格子 (Yee 格子) に置く。偏波方向の差分を使う成分だけに効く
+	// (pol = 0 では無効)。Ex[ix] は x = Xn[ix], Ey[iy] は y = Yn[iy] の面の上の値になる。
+	// n2 は従来どおりセル中心の値を渡す (bpm/wabpm.cpp の stencil_yee 参照)
+	int yee = 0;
 };
 
 // 1 ステップ伝搬 (E, n2 は Nx*Ny, 行優先 [iy*Nx+ix])
