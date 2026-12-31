@@ -6,6 +6,8 @@
   2. 励振したモードが形を保ち、位相が exp(-i k0 (neff^2 - n0^2)/(2 n0) z) で進む (近軸)
   3. pml を付けても、まっすぐな無損失の導波路は減衰しない
   4. 曲げた導波路の放射損失が、等角写像した 1 次元の固有値問題 (複素座標伸長) の虚部に一致する
+  5. 平らな境界に斜めに入射したビームの反射率が、横波数ごとの Fresnel の式に一致する
+  6. 屈折率差が大きくても、無損失のスカラーは wideangle = 1 で電力を保存する (2 次元では x と y の分離の誤差が無い)
 
 使い方:
   tests/check_slab.py --bin <obpm> [--workdir DIR]
@@ -72,6 +74,20 @@ def bend_loss(tm, R, dx=25e-9, x0=-7e-6, x1=13e-6, wp=4e-6):
     return -2 * K0 * np.sqrt(q + 1 / mu).imag
 
 
+def reflectance(Ei, Er, dx, n1, n2, tm):
+    """反射波の電力 / 入射波のスペクトルに Fresnel の式を掛けた電力。Ei は反射する前、Er は反射した後の界"""
+    n = len(Ei)
+    x = (np.arange(n) + 0.5 - n / 2) * dx
+    k = 2 * math.pi * np.fft.fftfreq(n, dx)
+    A, B = np.abs(np.fft.fft(Ei)) ** 2, np.abs(np.fft.fft(np.where(x < 0, Er, 0))) ** 2
+    s = np.sign(k[np.argmax(A)])
+    i = np.where((k * s > 0) & (A > 1e-2 * A.max()))[0]
+    kx = np.abs(k[i])
+    q = (n1 / n2) ** 2 if tm else 1.0
+    k2 = np.sqrt(kx ** 2 - K0 ** 2 * (n1 ** 2 - n2 ** 2) + 0j)
+    return B[(-i) % n].sum() / (A[i] * np.abs((kx - q * k2) / (kx + q * k2)) ** 2).sum()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
@@ -81,15 +97,16 @@ def main():
 
     def run(job):
         """pol, wideangle, 1 セルの幅の半分, 一様な方向 (0 = y, 1 = x), H = 半幅, z, dz, 参照屈折率, 追加の行"""
-        i, (pol, wa, half, tr, H, L, dz, n0, extra) = job
+        i, (pol, wa, half, tr, H, L, dz, n0, extra, *opt) = job
+        n1, n2, core = opt if opt else (N1, N2, (-W / 2, W / 2))
         d = os.path.join(args.workdir, str(i))
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
         a, b = ("y", "x") if tr else ("x", "y")
-        g = f"-1 1 {-W / 2} {W / 2}" if tr else f"{-W / 2} {W / 2} -1 1"
+        g = f"-1 1 {core[0]} {core[1]}" if tr else f"{core[0]} {core[1]} -1 1"
         with open(os.path.join(d, "in.ofd"), "w", encoding="utf-8") as f:
             f.write(f"OpenBPM 2 2\ntitle = slab\n{a}mesh = {-H} {round(2 * H / 50e-9)} {H}\n{b}mesh = {-half} 1 {half}\n"
-                    f"zmesh = 0 {round(L / dz)} {L}\nmaterial = 1 {N2 ** 2} 0 1 0\nmaterial = 1 {N1 ** 2} 0 1 0\n"
+                    f"zmesh = 0 {round(L / dz)} {L}\nmaterial = 1 {n2 ** 2} 0 1 0\nmaterial = 1 {n1 ** 2} 0 1 0\n"
                     f"geometry = 2 1 -1 1 -1 1 -1 1\ngeometry = 3 1 {g} -1 1\nfeed = Z 0 0 0 1 0 0\n"
                     f"frequency2 = {F0} {F0} 0\nsolver = 100 10 1e-3\nabc = 0\nrefindex = {n0}\n"
                     f"polarization = {pol}\nwideangle = {wa}\n{extra}\nend\n")
@@ -121,9 +138,17 @@ def main():
     for pol, wa in (("scalar", 0), ("scalar", 1), ("scalar", 2), ("x", 0), ("full 0", 0)):
         for tr in (0, 1):
             jobs["pml", pol, wa, tr] = (pol, wa, 1e-6, tr, 10e-6, 200e-6, 0.5e-6, 1.482, "launch = mode 0\npml = 3e-6")
-    for pol, wa in (("scalar", 0), ("scalar", 2), ("y", 0), ("x", 0), ("full 0", 2)):
+    for pol, wa in (("scalar", 0), ("scalar", 1), ("scalar", 2), ("y", 0), ("x", 0), ("full 0", 2)):
         jobs["bend", pol, wa] = (pol, wa, 1e-6, 0, 12e-6, 600e-6, 0.5e-6, 1.484,
                                  f"launch = mode 0\npml = 3e-6 1e-8\nbend = {R} 0")
+    # 反射 : 1.5 から 1.6 へ、境界に対して 15 度で入射。反射波の中心が境界から 50 um 離れるまで伝搬する
+    for pol, wa, tr in (("scalar", 0, 0), ("scalar", 1, 0), ("scalar", 1, 1), ("x", 1, 0)):
+        for name, L in (("ref0", 30e-6), ("ref1", 317e-6)):
+            b, t = ("0 -35e-6", "0 15") if tr else ("-35e-6 0", "15 0")
+            jobs[name, pol, wa, tr] = (pol, wa, 1e-6, tr, 120e-6, L, 0.1e-6, 1.5, f"beam = 8e-6 {b}\nbeamtilt = {t}\npml = 8e-6",
+                                       1.6 if name == "ref1" else 1.5, 1.5, (0, 1))
+    for tr in (0, 1):
+        jobs["power", tr] = ("scalar", 1, 1e-6, tr, 3e-6, 5e-6, 0.05e-6, 2.8, "beam = 0.3e-6", 3.48, 1.0, (-0.15e-6, 0.15e-6))
     with ThreadPoolExecutor(2) as ex:
         res = dict(zip(jobs, ex.map(run, enumerate(jobs.values()))))
 
@@ -153,6 +178,18 @@ def main():
         h = len(r["p"]) // 2
         a = -np.polyfit(r["z"][h:], np.log(r["p"][h:]), 1)[0]
         check(f"{pol} wideangle = {wa}、曲げ半径 150 um : 放射損失 / 固有値", a / loss[pol in ("x", "full 0")], 1, 0.02)
+
+    # 4. 差は格子によるもの (50 nm で 0.6〜0.8 %、2 次で減る)。分離の誤差があると wideangle = 1 で -3〜-4 % になる
+    for (_, pol, wa, tr), r in ((k, r) for k, r in res.items() if k[0] == "ref1"):
+        e = reflectance(res["ref0", pol, wa, tr]["E"], r["E"], 50e-9, 1.5, 1.6, pol == "x")
+        check(f"{pol} wideangle = {wa}、{'x' if tr else 'y'} が 1 セル、斜め入射 : 反射率 / Fresnel", e, 1, 0.015)
+    # 5. 端からの漏れは無い (壁で反射する)。/trace/power の丸め程度まで保存する
+    for tr in (0, 1):
+        p = res["power", tr]["p"]
+        check(f"3.48 / 1.0、wideangle = 1、{'x' if tr else 'y'} が 1 セル : 電力の最大 / 入射", p.max() / p[0], 1, 1e-6)
+        results.append(not res["power", tr]["warn"])
+        if res["power", tr]["warn"]:
+            print("[FAIL] 電力を保存するのに警告が出た")
 
     print(f"{'FAILED' if not all(results) else 'PASSED'} : {results.count(False)} failure(s)")
     return 0 if all(results) else 1

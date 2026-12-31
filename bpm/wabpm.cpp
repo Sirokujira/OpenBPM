@@ -7,6 +7,7 @@ wabpm.cpp
   P  = Px + Py
   Px = Lx + (1/2) k0^2 (n^2 - n0^2)
   Py = Ly + (1/2) k0^2 (n^2 - n0^2)
+  (x か y が 1 セルなら、もう一方に全部を割り振る)
 
   近軸      : d± = ±i dz/(4 k0 n0)
   Pade(1,1) : d± = (1 ± i k0 n0 dz)/(4 k0^2 n0^2)
@@ -45,6 +46,13 @@ ADI 分離:
 #include "bpm/wabpm.h"
 
 typedef std::complex<double> cplx;
+
+// 屈折率の項を Px に割り振る割合 (Py は残り)。1 セルしかない方向には割り振らず、もう一方にまとめる。
+// 2 次元の計算では Px Py = 0 になり、Pade(1,1) でも分離の誤差が残らない
+static inline double share_x(const wabpm_params *W)
+{
+	return (W->Ny == 1) ? 1.0 : (W->Nx == 1) ? 0.0 : 0.5;
+}
 
 // 差分の係数 1/h^2。1 セルしかない方向は一様 (微分 = 0) とみなす。近軸カーネルと同じ扱いで、
 // 領域外 E = 0 や PML をそのまま適用すると、スラブの実効屈折率がセルの幅で変わり、無損失でも減衰する
@@ -174,6 +182,7 @@ static void adi_explicit(const wabpm_params *W, int polx, int poly,
 	const long Ny = W->Ny;
 	const double idx2 = inv_h2(W->Nx, W->dx);
 	const double idy2 = inv_h2(W->Ny, W->dy);
+	const double vx = share_x(W), vy = 1.0 - vx;
 	const double k0 = W->k0;
 	const double n02 = W->n0 * W->n0;
 	// 対称境界 : ix=0 / iy=0 の手前 (半セル外) に鏡像面。E[-1] = sgn*E[0]
@@ -196,7 +205,7 @@ static void adi_explicit(const wabpm_params *W, int polx, int poly,
 			if (iy > 0)      lap += a * E[i - Nx];
 			else if (hasSy)  lap += (a * sgny) * E[i];   // 鏡像セル
 			if (iy < Ny - 1) lap += c * E[i + Nx];
-			const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
+			const cplx V2 = vy * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 			T[i] = E[i] + dm * (lap * idy2 + V2 * E[i]);
 		}
 	}
@@ -214,7 +223,7 @@ static void adi_explicit(const wabpm_params *W, int polx, int poly,
 			if (ix > 0)      lap += a * T[i - 1];
 			else if (hasSx)  lap += (a * sgnx) * T[i];   // 鏡像セル
 			if (ix < Nx - 1) lap += c * T[i + 1];
-			const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
+			const cplx V2 = vx * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 			E[i] = T[i] + dm * (lap * idx2 + V2 * T[i]);
 		}
 	}
@@ -228,6 +237,7 @@ static void adi_implicit(const wabpm_params *W, int polx, int poly,
 	const long Ny = W->Ny;
 	const double idx2 = inv_h2(W->Nx, W->dx);
 	const double idy2 = inv_h2(W->Ny, W->dy);
+	const double vx = share_x(W), vy = 1.0 - vx;
 	const double k0 = W->k0;
 	const double n02 = W->n0 * W->n0;
 	const int    hasSx = (W->symx != 0), hasSy = (W->symy != 0);
@@ -251,7 +261,7 @@ static void adi_implicit(const wabpm_params *W, int polx, int poly,
 				const long i = ix + iy * Nx;
 				cplx a, b, c;
 				stencil(polx, n2, i, 1, ix, Nx, W->gxm, W->gxp, &a, &b, &c);
-				const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
+				const cplx V2 = vx * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 				const cplx sub  = dp * (a * idx2);
 				cplx       diag = 1.0 + dp * (b * idx2 + V2);
 				const cplx sup  = dp * (c * idx2);
@@ -280,7 +290,7 @@ static void adi_implicit(const wabpm_params *W, int polx, int poly,
 				const long i = ix + iy * Nx;
 				cplx a, b, c;
 				stencil(poly, n2, i, Nx, iy, Ny, W->gym, W->gyp, &a, &b, &c);
-				const cplx V2 = 0.5 * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
+				const cplx V2 = vy * k0 * k0 * (eps_at(polx, poly, n2, ix, iy, Nx) - n02);
 				const cplx sub  = dp * (a * idy2);
 				cplx       diag = 1.0 + dp * (b * idy2 + V2);
 				const cplx sup  = dp * (c * idy2);

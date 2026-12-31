@@ -246,7 +246,7 @@ void bpm_check_scheme(FILE *fp, double k0, const float *rip, size_t nrip)
 		nmax = MAX(nmax, nr);
 	}
 
-	if ((BPM.wideangle == 1) && (BPM.pol == 0) && (nmax > 1.2 * nmin)) {
+	if ((BPM.wideangle == 1) && (BPM.pol == 0) && (Nx > 1) && (Ny > 1) && (nmax > 1.2 * nmin)) {   // 2 次元では分離の誤差が無い
 		snprintf(str, sizeof(str), "*** warning : wideangle = 1 does not conserve power at this index contrast (%.3f / %.3f)."
 		         " Reducing dz does not help. Use wideangle = 2.", nmax, nmin);
 		printf("%s\n", str);

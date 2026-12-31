@@ -113,6 +113,7 @@ CASES = [
     ("slab_paraxial_y1", FB, ("ymesh",), ("ymesh = -0.1e-6 1 0.1e-6", "launch = mode 0", "bend = 2e-3 0"), 1e-4),
     ("slab_full_x1", FV, ("xmesh",), ("xmesh = -0.1e-6 1 0.1e-6", "pml = 0.4e-6"), 1e-6),
     ("slab_wideangle2_y1", FV, ("ymesh", "polarization"), ("ymesh = -0.1e-6 1 0.1e-6", "polarization = x", "wideangle = 2", "pml = 0.4e-6"), 1e-5),
+    ("slab_wideangle1_x1", FV, ("xmesh", "polarization"), ("xmesh = -0.1e-6 1 0.1e-6", "polarization = y", "wideangle = 1", "beamtilt = 0 10"), 1e-6),
     ("paraxial_pml", FB, (), ("pml = 3e-6", "beamtilt = 40"), 1e-4),
     ("paraxial_pml_anti", FB, ("xmesh", "beam"),
      ("xmesh = 0 30 15e-6", "beam = 4e-6 5e-6 0", "symmetry = x anti", "pml = 3e-6"), 1e-4),

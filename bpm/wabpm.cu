@@ -38,6 +38,7 @@ static void wabpm_cuda_check(cudaError_t code, const char *file, int line)
 struct wabpm_dev {
 	int   Nx, Ny;
 	double idx2, idy2, idxdy;   // 1/dx^2, 1/dy^2, 1/(dx*dy)
+	double vx, vy;   // 屈折率の項を Px, Py に割り振る割合
 	double k0, n02;
 	cplxd dp, dm;
 	int   polx, poly;
@@ -172,7 +173,7 @@ static void k_explicit_y(struct wabpm_dev D, const cplxd *E, cplxd *T, const cpl
 		if (iy > 0)          lap += a * E[i - D.Nx];
 		else if (D.hasSy)    lap += (a * D.sgny) * E[i];   // 鏡像セル
 		if (iy < D.Ny - 1)   lap += c * E[i + D.Nx];
-		const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, i % D.Nx, iy) - D.n02);
+		const cplxd V2 = D.vy * D.k0 * D.k0 * (deps_at(D, n2, i % D.Nx, iy) - D.n02);
 		T[i] = E[i] + D.dm * (lap * D.idy2 + V2 * E[i]);
 	}
 }
@@ -190,7 +191,7 @@ static void k_explicit_x(struct wabpm_dev D, cplxd *E, const cplxd *T, const cpl
 		if (ix > 0)          lap += a * T[i - 1];
 		else if (D.hasSx)    lap += (a * D.sgnx) * T[i];   // 鏡像セル
 		if (ix < D.Nx - 1)   lap += c * T[i + 1];
-		const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, ix, i / D.Nx) - D.n02);
+		const cplxd V2 = D.vx * D.k0 * D.k0 * (deps_at(D, n2, ix, i / D.Nx) - D.n02);
 		E[i] = T[i] + D.dm * (lap * D.idx2 + V2 * T[i]);
 	}
 }
@@ -206,7 +207,7 @@ static void k_implicit_x(struct wabpm_dev D, cplxd *E, const cplxd *n2, cplxd *c
 			const long i = ix + iy * (long)D.Nx;
 			cplxd a, b, c;
 			dstencil(D.polx, n2, i, 1, ix, D.Nx, D.gxm, D.gxp, &a, &b, &c);
-			const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, ix, iy) - D.n02);
+			const cplxd V2 = D.vx * D.k0 * D.k0 * (deps_at(D, n2, ix, iy) - D.n02);
 			const cplxd sub  = D.dp * (a * D.idx2);
 			cplxd       diag = 1.0 + D.dp * (b * D.idx2 + V2);
 			const cplxd sup  = D.dp * (c * D.idx2);
@@ -237,7 +238,7 @@ static void k_implicit_y(struct wabpm_dev D, cplxd *E, const cplxd *n2, cplxd *c
 			const long i = ix + iy * (long)D.Nx;
 			cplxd a, b, c;
 			dstencil(D.poly, n2, i, D.Nx, iy, D.Ny, D.gym, D.gyp, &a, &b, &c);
-			const cplxd V2 = 0.5 * D.k0 * D.k0 * (deps_at(D, n2, ix, iy) - D.n02);
+			const cplxd V2 = D.vy * D.k0 * D.k0 * (deps_at(D, n2, ix, iy) - D.n02);
 			const cplxd sub  = D.dp * (a * D.idy2);
 			cplxd       diag = 1.0 + D.dp * (b * D.idy2 + V2);
 			const cplxd sup  = D.dp * (c * D.idy2);
@@ -461,6 +462,8 @@ struct wabpm_gpu *wabpm_gpu_create(const wabpm_params *W,
 	G->D.idx2 = (W->Nx > 1) ? (1.0 / (W->dx * W->dx)) : 0.0;   // 1 セルの方向は一様とみなす (wabpm.cpp と同じ)
 	G->D.idy2 = (W->Ny > 1) ? (1.0 / (W->dy * W->dy)) : 0.0;
 	G->D.idxdy = 1.0 / (W->dx * W->dy);
+	G->D.vx = (W->Ny == 1) ? 1.0 : (W->Nx == 1) ? 0.0 : 0.5;   // wabpm.cpp の share_x と同じ
+	G->D.vy = 1.0 - G->D.vx;
 	G->D.k0 = W->k0;
 	G->D.n02 = W->n0 * W->n0;
 	G->D.polx = (W->pol == 1);
