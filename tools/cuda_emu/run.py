@@ -269,10 +269,13 @@ def compare(pa, pb):
                 return float("inf"), "形状: " + k, 0
             # 対称性で 0 になる量は丸めの残りしか入らず、比を取ると CPU の違いだけで不一致になるので、尺度に下限を設ける。
             # ビーム中心は座標の大きさ (um)、モードとの重なり (0 〜 1) は 1e-6 (許容値 1e-6 なら 1e-12 の差まで検出する)、
-            # 各モードの電力は断面の総パワーの 1e-6 倍 (重なりと同じ規則)
+            # 各モードの電力は断面の総パワー、界の成分 (Ex / Ey の実部と虚部) と伝搬マップは全成分の最大値の 1e-6 倍 (重なりと同じ規則)
             ref = max(np.abs(x).max(), 1e-6 if ("centroid" in k or "overlap" in k) else 1e-300)
             if "modal_power" in k:
                 ref = max(ref, 1e-6 * np.abs(a["/trace/power"][()]).max())
+            for fam in (("field/Efinal",), ("field/frames_r", "field/frames_i"), ("field/Ixz", "field/Iyz")):
+                if k.startswith(fam):
+                    ref = max([ref] + [1e-6 * np.abs(a[q][()]).max() for q in keys[0] if q.startswith(fam)])
             d = float(np.abs(x - y).max() / ref)
             n += 1
             if np.isnan(d):      # NaN は後続の値で上書きされないよう無限大として扱う
