@@ -89,7 +89,7 @@ def main():
     work = args.workdir or tempfile.mkdtemp()
 
     bad = 0
-    n0 = iyz = None     # 直前の計算の参照屈折率と、出口での中心列の強度
+    n0 = iyz = stat = None     # 直前の計算の参照屈折率、出口での中心列の強度、重心と幅
 
     def run(name, half, opt, text=None):
         d = os.path.join(work, name)
@@ -101,7 +101,8 @@ def main():
         if r.returncode != 0:
             sys.exit(f"solver failed (exit {r.returncode}): {name}")
         with h5py.File(os.path.join(d, "time_series_data.h5"), "r") as f:
-            nonlocal n0, iyz
+            nonlocal n0, iyz, stat
+            stat = np.array([f["/trace/" + k][()] for k in ("centroid_x", "width_x", "centroid_y", "width_y")])
             n0, iyz = float(f["/metadata/n_0"][()]), f["/field/Iyz"][-1]
             return (f["/field/Efinal_r"][()] + 1j * f["/field/Efinal_i"][()], f["/field/n_out_r"][()],
                     f["/trace/power"][()])
@@ -111,6 +112,16 @@ def main():
         nonlocal bad
         bad += not ok
         print(f"[{' OK ' if ok else 'FAIL'}] {name}: {text}")
+
+    # 重心と幅は、鏡像を含めたビーム全体の値になること (中心に入れたガウシアン)
+    for path, opt in (("近軸", ""), ("広角", "wideangle = 2\n")):
+        st = []
+        for half in (False, True):
+            text = BASE.format(x="0 60 24e-6" if half else "-24e-6 120 24e-6", opt=opt + ("symmetry = x" if half else ""))
+            run(f"stat{len(opt)}{half}", half, "", text.replace("beam = 2e-6 7e-6 0", "beam = 2e-6 0 0"))
+            st.append(stat)
+        d = np.abs(st[0] - st[1]).max() / st[0][1].max()
+        check(f"{path} 重心と幅", d < 1e-4, f"全領域との差 {d:.1e} (幅に対する比)")
 
     for path, opt in (("近軸", ""), ("広角", "wideangle = 1\n")):
         for tname, topt in (("一様", ""), ("テーパ", "taper = 0.5\n")):

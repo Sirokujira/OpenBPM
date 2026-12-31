@@ -213,13 +213,18 @@ void bpm_material_index(int64_t m, double omega, double *nr, double *ni)
 //     dz = 50 nm で 8% 以内)
 //   wideangle = 1 + 大きな屈折率差 : x, y を分けて解くときの誤差で、無損失でも |E|^2 の和が増減する。
 //     dz を細かくしても減らない (屈折率の比 1.11 で 0.5% 以下、1.25 で 3% 程度、2 以上で数 % 〜 4.6 倍)
-void bpm_check_scheme(FILE *fp, double k0)
+// rip : ripfile の屈折率 (nrip 個。使わないときは NULL)。指定されたときは材料の代わりにその範囲を使う
+void bpm_check_scheme(FILE *fp, double k0, const float *rip, size_t nrip)
 {
 	char str[BUFSIZ];
 	const int paraxial = !(BPM.pol || BPM.wideangle || (BPM.evdamp > 0));
 	double nmin = 0, nmax = 0;
 
-	for (int64_t m = 0; m < NMaterial; m++) {
+	for (size_t i = 0; (rip != NULL) && (i < nrip); i++) {
+		nmin = (i > 0) ? MIN(nmin, rip[i]) : rip[i];
+		nmax = MAX(nmax, rip[i]);
+	}
+	for (int64_t m = 0; (m < NMaterial) && (rip == NULL); m++) {
 		int used = 0;
 		for (int64_t n = 0; n < NGeometry; n++) {
 			if ((int64_t)Geometry[n].m == m) used = 1;

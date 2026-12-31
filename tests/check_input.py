@@ -177,6 +177,14 @@ def main():
         bad += kind != want
         print(f"[{' OK ' if kind == want else 'FAIL'}] {want:5s} ripfile : {name}  {msg[:110]}")
 
+    # 屈折率差の警告は、材料でなく ripfile の値で判定する
+    for want, core in (("warn", "3.48"), ("ok", "1.5")):
+        csv([["1.5"] * 9 + [core] * 2 + ["1.5"] * 9 for _ in range(10)])
+        _, _, msg = run(base.replace("end\n", "wideangle = 1\nripfile = rip.csv\nend\n"))
+        ok = ("does not conserve power" in msg) == (want == "warn")
+        bad += not ok
+        print(f"[{' OK ' if ok else 'FAIL'}] {want:5s} ripfile : 広角、屈折率 1.5 / {core}  {msg[:110]}")
+
     # ビームの中心 : 省略時は feed に書いた座標そのもの (格子点に丸めない)
     for feed in ("Z 1.3e-7 -2.1e-7", "X 1.3e-7 -2.1e-7", "Y 1.3e-7 -2.1e-7"):
         kind, _, msg = run(re.sub(r"^feed = .*$", f"feed = {feed} 0 1 0 0", BASE, flags=re.M))

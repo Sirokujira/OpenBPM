@@ -122,7 +122,8 @@ static void computeTrace(int Nx, int Ny, const double *xc, const double *yc,
     *power = s * dA;
     *peak  = pk;
     if (s > 0) {
-        const double mx = sx / s, my = sy / s;
+        // 対称境界では鏡像を含めたビーム全体の値にする (重心は鏡像面の上)
+        const double mx = BPM.symx ? Xn[0] : (sx / s), my = BPM.symy ? Yn[0] : (sy / s);
         const double vx = (sxx / s) - (mx * mx);
         const double vy = (syy / s) - (my * my);
         *cx = mx;
@@ -816,7 +817,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     }
 
     bpm_check_reference(io ? fp : NULL, k0, P->n_0, (BPM.n0 > 0) ? 0 : CIMAGF(bpmNPoint(n_mat, bpmCenter(Nx, BPM.symx), bpmCenter(Ny, BPM.symy), 0)));
-    bpm_check_scheme(io ? fp : NULL, k0);
+    bpm_check_scheme(io ? fp : NULL, k0, ripN, (size_t)Nx * Ny * ripNz);
 
     // 位相・損失係数 d = -dz*k0
     P->d = (float)(-P->dz * k0);
