@@ -621,6 +621,12 @@ if (WITH_TESTS)
     add_test(NAME pml_unit COMMAND test_pml)
     add_test(NAME fullvec_unit COMMAND test_fullvec)
 
+    # 平面波入射の波形 (FDTD 版だけが使う include/finc.h)
+    add_executable(test_finc tests/test_finc.c)
+    target_include_directories(test_finc PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(test_finc PRIVATE ${MATH_LIB})
+    add_test(NAME finc_unit COMMAND test_finc)
+
     # ONN 光活性化関数 (TPA + powersweep) の結合テスト:
     # ソルバーを実際に走らせ、activation_curve.csv を平面波近似の解析解
     # T = 1/(1 + beta*(P_in/A_eff)*L) と比較する (Python は標準ライブラリのみ)。
