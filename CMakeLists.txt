@@ -735,6 +735,13 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --workdir "${CMAKE_BINARY_DIR}/modal_power_test")
 
+        # 2 次元 (スラブ) : 1 セルの方向は一様。モードの厳密解と、曲げの放射損失
+        add_test(NAME slab_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_slab.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/slab_test")
+
         # 境界のセルの平均化 (smooth) : 円形・平板の厳密解、断面積
         add_test(NAME smooth_check
                  COMMAND ${Python3_EXECUTABLE}

@@ -865,8 +865,9 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
     }
 
     // ADI 法の係数 ax = dz/(4i*dx^2*k0*n0), ay = dz/(4i*dy^2*k0*n0)
-    P->ax = -I * (float)(P->dz / (4 * P->dx * P->dx * k0 * P->n_0));
-    P->ay = -I * (float)(P->dz / (4 * P->dy * P->dy * k0 * P->n_0));
+    // 1 セルしかない方向は一様とみなし、微分を 0 にする (bpm/wabpm と同じ)
+    P->ax = -I * (float)((Nx > 1) ? (P->dz / (4 * P->dx * P->dx * k0 * P->n_0)) : 0.0);
+    P->ay = -I * (float)((Ny > 1) ? (P->dz / (4 * P->dy * P->dy * k0 * P->n_0)) : 0.0);
 
     // 電界バッファ
 	P->E1 = (floatcomplex *)malloc((P->Nx * P->Ny)*sizeof(floatcomplex));
@@ -1036,8 +1037,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
             P->n_0 = CREALF(bpmNPoint(n_mat, bpmCenter(Nx, BPM.symx), bpmCenter(Ny, BPM.symy), 0));
         }
         P->d  = (float)(-P->dz * k0);
-        P->ax = -I * (float)(P->dz / (4 * P->dx * P->dx * k0 * P->n_0));
-        P->ay = -I * (float)(P->dz / (4 * P->dy * P->dy * k0 * P->n_0));
+        P->ax = -I * (float)((Nx > 1) ? (P->dz / (4 * P->dx * P->dx * k0 * P->n_0)) : 0.0);
+        P->ay = -I * (float)((Ny > 1) ? (P->dz / (4 * P->dy * P->dy * k0 * P->n_0)) : 0.0);
         sprintf(str, "wlsweep %d / %d : lambda = %.6e [m]", iwl + 1, nwl, lambda);
         if (io) fprintf(fp, "%s\n", str);
         fprintf(stdout, "%s\n", str);
@@ -1054,7 +1055,7 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         const double m_grade = 3.0;
         const double Lx_dom = Xn[Nx] - Xn[0];
         const double Ly_dom = Yn[Ny] - Yn[0];
-        if ((2 * BPM.pmlw >= Lx_dom) || (2 * BPM.pmlw >= Ly_dom)) {
+        if (((Nx > 1) && (2 * BPM.pmlw >= Lx_dom)) || ((Ny > 1) && (2 * BPM.pmlw >= Ly_dom))) {   // 1 セルの方向には PML を置かない
             sprintf(str, "*** warning : pml width %.3e [m] is too large for the domain"
                          " (%.3e x %.3e [m]).", BPM.pmlw, Lx_dom, Ly_dom);
             if (io) fprintf(fp, "%s\n", str);
@@ -1079,8 +1080,8 @@ void solve_bpm(int io, double *tdft, FILE *fp) {
         bpm_pml_pivots(P->ax, P->pmlxm, P->pmlxp, Nx, P->ySymmetry == 2, P->pmlxw, P->pmlxr);
         bpm_pml_pivots(P->ay, P->pmlym, P->pmlyp, Ny, P->xSymmetry == 2, P->pmlyw, P->pmlyr);
         if (iwl == 0) {
-            const int ncx = (int)(BPM.pmlw / P->dx + 0.5);
-            const int ncy = (int)(BPM.pmlw / P->dy + 0.5);
+            const int ncx = (Nx > 1) ? (int)(BPM.pmlw / P->dx + 0.5) : 0;
+            const int ncy = (Ny > 1) ? (int)(BPM.pmlw / P->dy + 0.5) : 0;
             sprintf(str, "pml : width = %.3e [m] (%d x %d cells), R0 = %.1e,"
                          " sigma_max = %.3f (legacy absorber disabled)",
                     BPM.pmlw, ncx, ncy, BPM.pmlR0, smax);

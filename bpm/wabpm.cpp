@@ -32,6 +32,7 @@ ADI 分離:
   b_i = -[2 n^2_i/(n^2_i + n^2_{i-1}) + 2 n^2_i/(n^2_i + n^2_{i+1})]
 で置き換える (重みには n^2 の実部を使用)。均一媒質では標準の
 ラプラシアン (1, -2, 1) に一致する。境界は Dirichlet (領域外 E = 0)。
+1 セルしかない方向は一様とみなし、微分を 0 とする。
 */
 
 #include <complex>
@@ -44,6 +45,13 @@ ADI 分離:
 #include "bpm/wabpm.h"
 
 typedef std::complex<double> cplx;
+
+// 差分の係数 1/h^2。1 セルしかない方向は一様 (微分 = 0) とみなす。近軸カーネルと同じ扱いで、
+// 領域外 E = 0 や PML をそのまま適用すると、スラブの実効屈折率がセルの幅で変わり、無損失でも減衰する
+static inline double inv_h2(long N, double h)
+{
+	return (N > 1) ? (1.0 / (h * h)) : 0.0;
+}
 
 // Yee 格子 (W->yee = 1) の偏波方向の差分。電界の成分 u (x 偏波なら Ex) を i - 1/2 の面に置き、
 //   d/dx[(1/n^2) d(e u)/dx]_{i-1/2} = [D_i - D_{i-1}] / dx,  D_i = (e_{i+1/2} u_{i+1/2} - e_{i-1/2} u_{i-1/2}) / (n^2_i dx)
@@ -164,8 +172,8 @@ static void adi_explicit(const wabpm_params *W, int polx, int poly,
 {
 	const long Nx = W->Nx;
 	const long Ny = W->Ny;
-	const double idx2 = 1.0 / (W->dx * W->dx);
-	const double idy2 = 1.0 / (W->dy * W->dy);
+	const double idx2 = inv_h2(W->Nx, W->dx);
+	const double idy2 = inv_h2(W->Ny, W->dy);
 	const double k0 = W->k0;
 	const double n02 = W->n0 * W->n0;
 	// 対称境界 : ix=0 / iy=0 の手前 (半セル外) に鏡像面。E[-1] = sgn*E[0]
@@ -218,8 +226,8 @@ static void adi_implicit(const wabpm_params *W, int polx, int poly,
 {
 	const long Nx = W->Nx;
 	const long Ny = W->Ny;
-	const double idx2 = 1.0 / (W->dx * W->dx);
-	const double idy2 = 1.0 / (W->dy * W->dy);
+	const double idx2 = inv_h2(W->Nx, W->dx);
+	const double idy2 = inv_h2(W->Ny, W->dy);
 	const double k0 = W->k0;
 	const double n02 = W->n0 * W->n0;
 	const int    hasSx = (W->symx != 0), hasSy = (W->symy != 0);
@@ -382,8 +390,8 @@ static void apply_diag(const wabpm_params *W, int polx, int poly,
 {
 	const long Nx = W->Nx;
 	const long Ny = W->Ny;
-	const double idx2 = 1.0 / (W->dx * W->dx);
-	const double idy2 = 1.0 / (W->dy * W->dy);
+	const double idx2 = inv_h2(W->Nx, W->dx);
+	const double idy2 = inv_h2(W->Ny, W->dy);
 	const double k0 = W->k0;
 	const double n02 = W->n0 * W->n0;
 	const int    hasSx = (W->symx != 0), hasSy = (W->symy != 0);
