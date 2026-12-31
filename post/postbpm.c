@@ -14,6 +14,7 @@ FDTD 用の post が読む obpm.out には含まれないため、ここで HDF5
 BPM 出力が無い場合 (純粋な FDTD 実行) は何もしない。
 */
 
+#include <float.h>
 #include "obpm.h"
 #include "obpm_prototype.h"
 #include "ev.h"
@@ -179,17 +180,21 @@ int bpm_results(void)
 /* z を横軸とする折れ線グラフページを1枚描く。
    nseries 本の系列を同じ縦軸 (共通の min/max) で重ねる。
    縦軸を共有するので、単位の異なる量を混ぜないこと。 */
-static void tracePage(int nz, const double *z,
+static int tracePage(int nz, const double *z,
 	int nseries, const double *const *series, const char *const *labels,
 	const char *title, const char *ylabel)
 {
-	if ((nz < 2) || (nseries < 1)) return;
+	if ((nz < 2) || (nseries < 1)) return 0;
 
 	/* 全系列の値域 (0 を含めて原点からの大小が読めるようにする) */
 	double ymin = 0, ymax = 0;
 	for (int m = 0; m < nseries; m++) {
 		for (int i = 0; i < nz; i++) {
 			const double v = series[m][i];
+			if (!(fabs(v) <= DBL_MAX)) {
+				printf("BPM: \"%s\" is not drawn (the data contain inf or nan)\n", title);
+				return 0;
+			}
 			if (v < ymin) ymin = v;
 			if (v > ymax) ymax = v;
 		}
@@ -234,6 +239,7 @@ static void tracePage(int nz, const double *z,
 	sprintf(str, "%.4e", ymin);
 	sprintf(smax, "%.4e", ymax);
 	ev2dlib_Yaxis(py0, py1, px0, 0.8 * fs, str, smax, ylabel);
+	return 1;
 }
 
 /* 等高線の節点 : セル b 個ずつの平均をブロックの中心に置き、両端は枠まで延ばす。
@@ -265,9 +271,11 @@ static void contourPage(const double *src, int nrow, int ncol, int equal,
 	double xmin, double xmax, double ymin, double ymax)
 {
 	/* ピーク基準の dB へ変換 (床 -BPM_DB_RANGE dB) */
+	/* 計算が発散すると inf / NaN が入る。そのまま描くと ev2dlib_contour が際限なく図形を作るので、
+	   ピークからは除き、下で最大の色にする */
 	double peak = 0;
 	for (size_t i = 0; i < (size_t)nrow * ncol; i++) {
-		if (src[i] > peak) peak = src[i];
+		if ((src[i] > peak) && (src[i] <= DBL_MAX)) peak = src[i];
 	}
 	if (peak <= 0) return;
 
@@ -324,7 +332,8 @@ static void contourPage(const double *src, int nrow, int ncol, int equal,
 	for (int i = 0; i < nx; i++) {
 		z[i] = &zbuf[(size_t)i * (rows + 2)];
 		for (int j = 0; j < ny; j++) {
-			const double v = data[(size_t)jr[j] * cols + ic[i]];
+			double v = data[(size_t)jr[j] * cols + ic[i]];
+			if (!(v <= peak)) v = peak;   /* inf / NaN / 平均の丸め */
 			double db = 10.0 * log10((v > 0 ? v : 1e-30) / peak);
 			if (db < -BPM_DB_RANGE) db = -BPM_DB_RANGE;
 			z[i][j] = db;
@@ -541,30 +550,26 @@ int plot2dBpm(void)
 			if (power != NULL) {
 				const double *ser[1] = {power};
 				const char *lab[1] = {"power"};
-				tracePage(nz, z, 1, ser, lab,
+				pages += tracePage(nz, z, 1, ser, lab,
 				          "BPM trace : cross-section power", "P");
-				pages++;
 			}
 			if (peak != NULL) {
 				const double *ser[1] = {peak};
 				const char *lab[1] = {"peak"};
-				tracePage(nz, z, 1, ser, lab,
+				pages += tracePage(nz, z, 1, ser, lab,
 				          "BPM trace : peak intensity |E|^2", "|E|^2");
-				pages++;
 			}
 			if ((wx != NULL) && (wy != NULL)) {
 				const double *ser[2] = {wx, wy};
 				const char *lab[2] = {"width_x", "width_y"};
-				tracePage(nz, z, 2, ser, lab,
+				pages += tracePage(nz, z, 2, ser, lab,
 				          "BPM trace : beam width 2*sigma", "w[m]");
-				pages++;
 			}
 			if ((cx != NULL) && (cy != NULL)) {
 				const double *ser[2] = {cx, cy};
 				const char *lab[2] = {"centroid_x", "centroid_y"};
-				tracePage(nz, z, 2, ser, lab,
+				pages += tracePage(nz, z, 2, ser, lab,
 				          "BPM trace : intensity centroid", "c[m]");
-				pages++;
 			}
 
 			/* モード結合率 (nModes x nz) : modes 指定時のみ存在する。
@@ -581,12 +586,24 @@ int plot2dBpm(void)
 					sprintf(labbuf[m], "mode %d", m + 1);
 					lab[m] = labbuf[m];
 				}
-				tracePage(nz, z, nm, ser, lab,
+				pages += tracePage(nz, z, nm, ser, lab,
 				          "BPM trace : mode coupling ratio", "eta");
-				pages++;
 				printf("BPM: trace graphs (%d modes in overlap)\n", (int)ovdims[0]);
 			}
 			free(ov);
+
+			/* 各モードが運ぶ電力 (/trace/power と同じ単位) */
+			hsize_t mpdims[2];
+			double *mp = read2d(file, "/trace/modal_power", mpdims);
+			if ((mp != NULL) && ((int)mpdims[1] == nz)) {
+				const int nm = ((int)mpdims[0] < 4) ? (int)mpdims[0] : 4;
+				const double *ser[4];
+				const char *lab[4] = {"mode 1", "mode 2", "mode 3", "mode 4"};
+				for (int m = 0; m < nm; m++) ser[m] = &mp[(size_t)m * nz];
+				pages += tracePage(nz, z, nm, ser, lab,
+				          "BPM trace : power in each mode", "P");
+			}
+			free(mp);
 
 			printf("BPM: propagation traces %d points, z = %.6e .. %.6e [m]\n",
 			       nz, z[0], z[nz - 1]);
