@@ -472,6 +472,56 @@ int wabpm_sv_find_modes(const wabpm_params *W, const cplx *n2, int nModes,
 	return find_modes(W, n2, 1, nModes, maxIter, tol, modes, neff, info);
 }
 
+// 左固有ベクトル : 転置した演算子の逆反復。neff^2 の差が 1e-5 以下のモードは 1 組にまとめてブロックで解く。
+// 組の一部しか modes に無いとき (縮退した組の途中で本数が尽きたとき) は、右固有ベクトルから始めるので、
+// 右固有ベクトルを左の不変部分空間へ射影したものになる
+int wabpm_left_modes(const wabpm_params *W, const cplx *n2, int nc, int nModes,
+                     const cplx *modes, const double *neff, cplx *left)
+{
+	const long N = (long)W->Nx * W->Ny, M = nc * N;
+	wabpm_params Q = *W;
+	Q.pol = (nc == 2) ? WABPM_POL_FULL : W->pol;
+	Q.wideangle = 0;
+	Q.damp = 0;
+	Q.gxm = Q.gxp = Q.gym = Q.gyp = NULL;
+	const double k02 = Q.k0 * Q.k0;
+	try {
+		std::vector<cplx> n2r((size_t)N);
+		for (long i = 0; i < N; i++) n2r[i] = cplx(n2[i].real(), 0.0);
+		const Sparse At = assemble(&Q, &n2r[0], nc).transpose();
+		auto mu = [&](int m) { return k02 * (neff[m] * neff[m] - Q.n0 * Q.n0); };
+		for (int m0 = 0, m1; m0 < nModes; m0 = m1) {
+			for (m1 = m0 + 1; (m1 < nModes) && (mu(m1 - 1) - mu(m1) < 1e-5 * k02); m1++) ;
+			const int nb = m1 - m0;
+			const double shift = (mu(m0) + mu(m1 - 1)) / 2 + 1e-7 * k02;   // 固有値と一致しない値
+			Sparse A = At;
+			for (long i = 0; i < M; i++) A.coeffRef(i, i) -= shift;
+			A.makeCompressed();
+			Eigen::SparseLU<Sparse> lu;
+			lu.compute(A);
+			if (lu.info() != Eigen::Success) return -1;
+			Mat F(M, nb);
+			for (int j = 0; j < nb; j++) for (long i = 0; i < M; i++) F(i, j) = modes[(size_t)(m0 + j) * M + i].real();
+			Mat L = F;
+			double res = HUGE_VAL;
+			for (int it = 0; (it < 10) && !(res < 1e-10 * k02); it++) {
+				const Mat Y = lu.solve(L);
+				if (!Y.allFinite()) return -1;
+				L = Eigen::HouseholderQR<Mat>(Y).householderQ() * Mat::Identity(M, nb);
+				const Mat AL = At * L;
+				res = (AL - L * (L.transpose() * AL)).colwise().norm().maxCoeff();
+			}
+			if (!(res < 1e-6 * k02)) return -1;
+			const Eigen::FullPivLU<Mat> g(Mat(L.transpose() * F));   // L <- L G^-T で L^T F = 1
+			if (!(g.rcond() > 1e-8)) return -1;
+			L = (L * g.inverse().transpose()).eval();
+			for (int j = 0; j < nb; j++) for (long i = 0; i < M; i++) left[(size_t)(m0 + j) * M + i] = L(i, j);
+		}
+	}
+	catch (const std::bad_alloc &) { return -1; }
+	return 0;
+}
+
 // 完全ベクトルの固有モードのうち、neff が nt の近くにあり phi (Ex, Ey の順) と重なるものを直接求める
 // (シフト付き逆反復の Krylov 部分空間)。幅の広い導波路では y 偏波の基本モードが何十番目にもなるので、
 // 上から順に求めると時間がかかる。

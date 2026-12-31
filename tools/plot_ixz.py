@@ -6,6 +6,7 @@
   - <prefix>_iyz.png    : 伝搬マップ |E(x=Nx/2, y, z)|^2 (/field/Iyz)
   - <prefix>_final.png  : 最終電界 |E(x,y)|^2 と屈折率分布 (/field/Efinal_*, n_out_r)
   - <prefix>_trace.png  : z ごとのスカラー推移 (/trace : パワー・ピーク強度・重心・幅)
+  - <prefix>_modal_power.png: 各導波モードが運ぶ電力の z 推移 (/trace/modal_power)
   - <prefix>_overlap.png: 各導波モードへのパワー占有率の z 推移 (/trace/overlap。
                           `modes = <nModes>` 指定時のみ)
   - <prefix>_modes.png  : 導波モード形状と neff (/modes がある場合のみ。
@@ -87,6 +88,7 @@ def main():
                     trace[k] = f[f"/trace/{k}"][:]
         # モード結合率 (nModes x ntr)。`modes = <n>` 指定時のみ存在する
         overlap = f["/trace/overlap"][:] if "/trace/overlap" in f else None
+        modal_power = f["/trace/modal_power"][:] if "/trace/modal_power" in f else None   # 各モードが運ぶ電力 (同じ形)
         mode_fields = []
         mode_fields_y = []   # 完全ベクトルのモードの Ey 成分
         mode_neff = []
@@ -244,6 +246,23 @@ def main():
         fig.savefig(f"{prefix}_overlap.png", dpi=150)
         plt.close(fig)
         print(f"wrote {prefix}_overlap.png ({overlap.shape[0]} modes)")
+
+    # --- 各モードが運ぶ電力の z 推移 (/trace/modal_power) ---
+    if modal_power is not None and trace.get("z") is not None and modal_power.shape[0] > 0 and modal_power.shape[1] > 1:
+        fig, ax = plt.subplots(figsize=(8, 4))
+        for m in range(modal_power.shape[0]):
+            ne = f"  (neff = {mode_neff[m]:.6f})" if m < len(mode_neff) else ""
+            ax.plot(trace["z"] * 1e6, modal_power[m], label=f"mode {m + 1}{ne}")
+        ax.set_xlabel("z [um]")
+        ax.set_ylabel("power in mode")
+        ax.set_title("Power in each mode (/trace/modal_power)")
+        ax.set_ylim(bottom=0)
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=8)
+        fig.tight_layout()
+        fig.savefig(f"{prefix}_modal_power.png", dpi=150)
+        plt.close(fig)
+        print(f"wrote {prefix}_modal_power.png ({modal_power.shape[0]} modes)")
 
     # --- 導波モード形状 (/modes) ---
     if mode_fields and len(mode_fields_y) == len(mode_fields):

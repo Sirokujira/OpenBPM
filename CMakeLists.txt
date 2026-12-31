@@ -728,6 +728,13 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --workdir "${CMAKE_BINARY_DIR}/mode_select_test")
 
+        # 各モードが運ぶ電力 : 放射や直交しないモードが混ざっても z に依らない
+        add_test(NAME modal_power_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_modal_power.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/modal_power_test")
+
         # 境界のセルの平均化 (smooth) : 円形・平板の厳密解、断面積
         add_test(NAME smooth_check
                  COMMAND ${Python3_EXECUTABLE}

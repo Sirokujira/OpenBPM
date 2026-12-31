@@ -126,6 +126,11 @@ int wabpm_fv_find_modes(const wabpm_params *W, const std::complex<double> *n2, i
 int wabpm_sv_find_modes(const wabpm_params *W, const std::complex<double> *n2, int nModes,
                         int maxIter, double tol, std::complex<double> *modes, double *neff,
                         wabpm_mode_info *info = NULL);
+// 上の 2 つで求めたモード (modes, neff, nc = 成分数 2 / 1) に対する演算子の左固有ベクトル L_m を求める。
+//   Σ_i L_m[i] modes_n[i] = δ_mn (共役を取らない)。界 E に含まれるモード m の振幅は、モードが直交しなくても
+//   Σ_i L_m[i] E[i] で正確に求まり、他のモードと放射の成分を含まない。戻り値 : 0 = 成功
+int wabpm_left_modes(const wabpm_params *W, const std::complex<double> *n2, int nc, int nModes,
+                     const std::complex<double> *modes, const double *neff, std::complex<double> *left);
 
 #endif
 

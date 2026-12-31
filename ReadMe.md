@@ -134,6 +134,7 @@ python3 tools/plot_ixz.py time_series_data.h5 [--db] [--prefix out] [--fps 15]
 - `*_final_xy.png` : 最終電界の Ex / Ey 成分 (`polarization = full` の場合のみ)
 - `*_trace.png` : z ごとのスカラー推移 (`/trace` : 断面パワー・ピーク強度・重心・ビーム幅)。断面パワーは
   入射電力 (`/metadata/power_in`) に対する比
+- `*_modal_power.png` : 各導波モードが運ぶ電力の z 推移 (`/trace/modal_power`)
 - `*_overlap.png` : 各導波モードとの重なり η_m の z 推移 (`/trace/overlap`。
   入力に `modes = <nModes>` を指定した場合のみ)
 - `*_modes.png` : 導波モード形状と neff (入力に `modes = <nModes>` を指定して
@@ -180,7 +181,8 @@ python3 tools/plot_ixz.py time_series_data.h5 [--db] [--prefix out] [--fps 15]
   (`tools/plot_ixz.py` の `*_overlap.png`)。`fiber_modes.ofd` では
   `excite` 指定時 η_1 ≈ 0.9997、ガウシアン励振では η_1 ≈ 0.9944 となります。
 - η_m = |<φ_m, E>|² / (|φ_m|² |E|²) は、モードが互いに直交するスカラーでは**パワーの占有率**です
-  (Σ η_m < 1 の残りが放射)。`polarization = x / y / full` のモードは厳密には直交しないため、近似になります。
+  (Σ η_m < 1 の残りが放射)。`polarization = x / y / full` のモードは厳密には直交しないため、近似になります
+  (正確な値は `/trace/modal_power`)。
   1.6 × 0.4 µm のコアで単独のモードを励振したとき、別のモードに現れる η の最大値は次のとおりです (実測)。
 
   | コア / クラッド | `x` / `y` | `full` |
@@ -222,6 +224,7 @@ ctest --test-dir build --output-on-failure
 | `post_check` | `obpm_post` の電力比・ページ・縦横比と、`obpm.out` が無い / 壊れている場合の扱い (`tests/check_post.py`) |
 | `memory_check` | 使用メモリが z の段数に比例して増えないこと (`tests/check_memory.py`) |
 | `mode_select_check` | モードの選択 (`tests/check_mode_select.py`)。近接した組のある多モード導波路と金属に接する導波路で、本数・順番・neff が差分演算子の固有値と一致すること。3 × 3 のコアの列・リング形のコア・金属の表面波でも見落としが無いこと。Si 細線・円形コア・離れた 2 コア・対称境界で偏波角どおりに励振されること、斜めの細線で実際の角度を警告すること、環状の 8 コアと 5 × 5 のコアの列、階段状の角の見かけの状態の除外、基板付きの細線のカットオフ、LP11 の向き |
+| `modal_power_check` | 各モードが運ぶ電力 (`tests/check_modal_power.py`)。放射や直交しないモードが混ざっても z に依らないこと、重ね合わせの電力比 |
 | `smooth_check` | 境界のセルの平均化 (`tests/check_smooth.py`)。円形の細線の HE11・SMF の LP01・平板の TE0 / TM0 の neff が厳密解に近づくこと、断面積と損失・TPA 係数の面積平均、z で変わる形状、TPA の透過率が z の刻みに依らず厳密解に合うこと。格子線に載った構造と金属では結果が変わらないこと |
 | `yee_check` | 完全ベクトルの Yee 格子 (`tests/check_yee.py`)。シリコン細線の HE11 の厳密解、モードの伝搬、対称境界と全領域の一致、ガウシアンの電力、弱い屈折率差での従来の格子との一致 (テーパ・曲げ・PML・広角・TPA)。省略時と結果が変わらないこと |
 | `absorption_check` | 近軸の吸収と電力 (`tests/check_absorption.py`)。弱い吸収 (1 ステップ 5e-9) と強い吸収 (1 ステップで exp(-130)) の減衰が理論どおりで、mm 級の領域や金属を含む領域でも値が有限なこと。Si 細線相当のスラブのモード損失が差分演算子の固有値と 0.5% 以内で一致すること。`pml` を使う長い伝搬で電力に丸めが溜まらないこと |
@@ -345,12 +348,22 @@ z ステップごとの断面統計量を 1 次元配列 (長さ = 伝搬ステ�
 | `/trace/centroid_x`, `/trace/centroid_y` | 強度重心 [m] |
 | `/trace/width_x`, `/trace/width_y` | 強度の 2 次モーメント幅 2σ [m] |
 | `/trace/overlap` | 各導波モードとの重なり積分 η_m(z) (nModes x Nz)。`modes = <n>` 指定時のみ。スカラーではパワーの占有率に等しい |
+| `/trace/modal_power` | 各導波モードが運ぶ電力 (nModes x Nz、単位は `/trace/power` と同じ)。`modes = <n>` 指定時のみ |
 
 `/trace/overlap` は η_m = \|<φ_m, E>\|^2 / (\|\|φ_m\|\|^2 \|\|E\|\|^2) で、
 モード順序は `/modes/neff` と同じ (実効屈折率の降順)。直線導波路では各 η_m は
 z によらずほぼ一定になり、テーパ/ツイスト/曲げではモード間の変換が推移として現れます。
 スカラーでは 1 − Σ_m η_m が放射モード (非導波成分) のぶんです。`polarization = x | y | full` では
 モードが厳密には直交しないため目安になります (数値は「モード解析」の節を参照)。
+
+`/trace/modal_power` は、モードが直交しない `polarization = x | y | full` でも、他のモードと放射の成分を除いた
+電力です (演算子の左固有ベクトルで振幅を求める)。無損失で z に一様な導波路では一定になるので、
+**高屈折率差の結合率や透過率はこちらで読みます**。例: SiO2 で囲んだ 500 × 220 nm の
+シリコン細線にガウシアンを y 偏波で入れると、`overlap` は z によって 0.82 〜 0.93 と振れますが、
+`modal_power` の変化は 1e-8 以下です。値は \|E\|^2 の面積分なので、同じモードの 2 つの z を比べるのに使います。
+違うモードの間や入射ガウシアンとの比は、屈折率差が大きいと電力の比からずれ、1 を超えることもあります。
+モードは入力断面を実部だけで解いたものなので、テーパ・ツイスト・曲げ・損失のある構造では近似です。
+スカラーでは `overlap` × `power` に等しくなります。
 
 `/trace/power` は \|E\|^2 の面積分です。スカラーと低コントラストの構造では電力に比例しますが、
 `polarization = x | y | full` で屈折率差が大きい構造では、放射や複数のモードが混ざると損失が

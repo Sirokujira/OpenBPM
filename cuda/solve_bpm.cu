@@ -103,7 +103,8 @@ static void traceFromAcc(const double *acc, double dA,
 // getE(i) は格子点 i の複素電界を返す。結果は out[m*stride] へ格納する。
 template <typename F>
 static void computeOverlap(int nModes, long N, const std::complex<double> *modes,
-                           F getE, double *out, long stride)
+                           F getE, double *out, long stride,
+						   const std::complex<double> *left, double dA, double *mp)
 {
 	double pe = 0;
 	for (long i = 0; i < N; i++) pe += std::norm(getE(i));
@@ -116,6 +117,16 @@ static void computeOverlap(int nModes, long N, const std::complex<double> *modes
 			pm += std::norm(phi[i]);
 		}
 		out[(size_t)m * stride] = ((pe > 0) && (pm > 0)) ? (std::norm(ip) / (pm * pe)) : 0.0;
+		// モード m が運ぶ電力 (|E|^2 の面積分)。直交しないモード (スカラー以外) では左固有ベクトルで振幅を求める
+		if (left != NULL) {
+			const std::complex<double> *L = &left[(size_t)m * N];
+			ip = 0;
+			for (long i = 0; i < N; i++) ip += L[i] * getE(i);
+			mp[(size_t)m * stride] = std::norm(ip) * pm * dA;
+		}
+		else {
+			mp[(size_t)m * stride] = (pm > 0) ? (std::norm(ip) / pm * dA) : 0.0;
+		}
 	}
 }
 
@@ -1258,6 +1269,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	// ============================================================
 	int nModesFound = 0;
 	std::complex<double> *modeFields = NULL;
+	std::complex<double> *modeLeft = NULL;     // 左固有ベクトル (スカラーは不要で NULL)
 	double *modeNeff = NULL;
 	if (BPM.nmodes > 0) {
 		const long NN2 = (long)P->Nx * P->Ny;
@@ -1290,6 +1302,18 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		nModesFound = fullvec
 			? wabpm_fv_find_modes(&Wm, n2m, BPM.nmodes, 500, 1e-9, modeFields, modeNeff, &info)
 			: wabpm_sv_find_modes(&Wm, n2m, BPM.nmodes, 500, 1e-9, modeFields, modeNeff, &info);
+
+		// 電力の計算用。スカラーのモードは直交するので要らない
+		if (BPM.pol && (nModesFound > 0)) {
+			modeLeft = new std::complex<double>[(size_t)nModesFound * NN2 * ncomp];
+			if (wabpm_left_modes(&Wm, n2m, ncomp, nModesFound, modeFields, modeNeff, modeLeft) != 0) {
+				delete[] modeLeft;
+				modeLeft = NULL;
+				sprintf(str, "*** warning : /trace/modal_power is approximate (the adjoint modes were not found).");
+				if (io) fprintf(fp, "%s\n", str);
+				fprintf(stdout, "%s\n", str);
+			}
+		}
 
 		sprintf(str, "modes : %d / %d converged (%s)", nModesFound, BPM.nmodes,
 				fullvec ? "block Davidson, full-vector" : semivec ? "block Davidson, semi-vector" : "block Davidson, scalar");
@@ -1419,7 +1443,11 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		if (yee && hasSym) {
 			// 鏡像面の上の点は電力への重みが半分 (/trace/overlap の内積用。出力の前に戻す)
 			for (int m = 0; m < nModesFound; m++) {
-				for (long i = 0; i < 2 * NN2; i++) modeFields[(size_t)m * 2 * NN2 + i] *= yee_weight(Nx, Ny, i, symxE, symyE);
+				for (long i = 0; i < 2 * NN2; i++) {
+					const double w = yee_weight(Nx, Ny, i, symxE, symyE);
+					modeFields[(size_t)m * 2 * NN2 + i] *= w;
+					if (modeLeft != NULL) modeLeft[(size_t)m * 2 * NN2 + i] /= w;   // 界にも重みが掛かるので打ち消す
+				}
 			}
 		}
 		delete[] n2m;
@@ -1614,6 +1642,9 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	// モード結合率 (modes 指定時のみ) : eta_m(z) = |<phi_m, E>|^2 / (||phi_m||^2 ||E||^2)
 	// 格納は行優先 [m*ntr + t] (HDF5 では nModesFound x ntr の 2 次元配列)
 	double *trOverlap = (nModesFound > 0)
+		? (double *)malloc((size_t)nModesFound * ntr * sizeof(double)) : NULL;
+	// 各モードが運ぶ電力 (trOverlap と同じ並び。単位は trPower と同じ)
+	double *trModal = (trOverlap != NULL)
 		? (double *)malloc((size_t)nModesFound * ntr * sizeof(double)) : NULL;
 	floatcomplex *Ecol = (floatcomplex *)malloc(P->Ny * sizeof(floatcomplex));
 	// 近軸パスのモード結合率用 : 全電界のホスト受け皿 (modes 指定時のみ確保)
@@ -1860,7 +1891,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 					                   return std::complex<double>(Ed[i].real(), Ed[i].imag())
 					                          * (yee ? yee_weight(Nx, Ny, i, symxE, symyE) : 1.0);
 					               },
-					               &trOverlap[t], ntr);
+					               &trOverlap[t], ntr, modeLeft, Dx * Dy, &trModal[t]);
 				}
 			}
 
@@ -2045,7 +2076,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 				               [&](long i) {
 				                   return std::complex<double>(CREALF(Eovl[i]), CIMAGF(Eovl[i]));
 				               },
-				               &trOverlap[t], ntr);
+				               &trOverlap[t], ntr, modeLeft, Dx * Dy, &trModal[t]);
 			}
 
 			// スナップショットを記録 (デバイス側 E2 の全体をコピー)
@@ -2150,6 +2181,12 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			        m + 1, trOverlap[((size_t)m * ntr) + (ntr - 1)]);
 			if (io) fprintf(fp, "%s\n", str);
 			fprintf(stdout, "%s\n", str);
+			if (BPM.pol && (pinRaw > 0)) {
+				sprintf(str, "modes : P_%d / P_in = %.6f (z = z_end, P = integral of |E|^2)",
+						m + 1, trModal[((size_t)m * ntr) + (ntr - 1)] / (pinRaw * Dx * Dy));
+				if (io) fprintf(fp, "%s\n", str);
+				fprintf(stdout, "%s\n", str);
+			}
 		}
 	}
 
@@ -2350,6 +2387,12 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			status = H5Dwrite(dataset_id, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, trOverlap);
 			h5Annotate(dataset_id, "overlap with each guided mode (power fraction for scalar modes)", "1",
 			           "mode,z", "/modes/neff /trace/z");
+			H5Dclose(dataset_id);
+			// 各モードが運ぶ電力。無損失で z に一様な導波路では、放射や他のモードが混ざっていても一定
+			dataset_id = H5Dcreate(trace_group_id, "modal_power", H5T_NATIVE_DOUBLE, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+			status = H5Dwrite(dataset_id, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, trModal);
+			h5Annotate(dataset_id, "power carried by each guided mode (same units as /trace/power)", unitP,
+					"mode,z", "/modes/neff /trace/z");
 			H5Dclose(dataset_id);
 			H5Sclose(dataspace_id);
 		}
@@ -2595,6 +2638,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	free(trZ); free(trPower); free(trPeak);
 	free(trCx); free(trCy); free(trWx); free(trWy);
 	if (trOverlap) free(trOverlap);
+	if (trModal) free(trModal);
 	if (Eovl) free(Eovl);
 	CUDA_CHECK(cudaFree(d_xc));
 	CUDA_CHECK(cudaFree(d_yc));
@@ -2608,6 +2652,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 	if (sweepPin != NULL) free(sweepPin);
 	if (sweepPout != NULL) free(sweepPout);
 	if (modeFields) delete[] modeFields;
+	if (modeLeft) delete[] modeLeft;
 	if (modeNeff) delete[] modeNeff;
 
 	return trans;

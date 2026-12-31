@@ -11,6 +11,7 @@
      誤っている場合は、終了コード 1 で終わること
   6. 題名に引用符があっても HTML 出力の文字列が壊れないこと
   7. z 方向のセル数が多くても ev.ev2 が巨大にならないこと (描画だけ間引き、CSV は全点)
+  8. 発散した計算の結果 (inf / NaN を含む) でも、落ちずに終わること
 
 使い方:
   tests/check_post.py --bin <obpm> --post <obpm_post> [--workdir DIR]
@@ -217,6 +218,18 @@ def main():
     with open(os.path.join(d, "bpm_ixz.csv"), encoding="utf-8") as f:
         nrow = sum(1 for _ in f)
     check(rc == 0 and mb < 10 and nrow == 3000, "長い伝搬", f"ev.ev2 {mb:.1f} MB、CSV {nrow} 行")
+
+    # --- 発散した計算の結果 : 修正前はメモリを使い切って落ちた
+    d = setup("diverged", src=full, files=h5)
+    with h5py.File(os.path.join(d, "time_series_data.h5"), "r+") as f:
+        for k in ("/field/Ixz", "/field/Iyz", "/trace/power"):
+            v = f[k][:]
+            v[-3:-1] = float("inf")
+            v[-1:] = float("nan")
+            f[k][...] = v
+    rc, log = run([post, "in.ofd"], d)
+    mb = os.path.getsize(os.path.join(d, "ev.ev2")) / 1e6 if rc == 0 else float("nan")
+    check(rc == 0 and mb < 10 and "inf or nan" in log, "発散した計算の結果", f"終了コード {rc}、ev.ev2 {mb:.1f} MB")
 
     print(f"{'FAILED' if bad else 'PASSED'} : {bad} failure(s)")
     return 1 if bad else 0
