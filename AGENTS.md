@@ -16,7 +16,7 @@ OpenFDTD のコード構造を土台にしたビーム伝搬法 (BPM) 光導波�
 # ビルドタイプ未指定時は Release (最適化あり) が既定。デバッグは -DCMAKE_BUILD_TYPE=Debug
 cmake -S . -B build -DWITH_CUDA=OFF -DWITH_MPI=OFF -DWITH_TESTS=ON
 cmake --build build -j
-ctest --test-dir build --output-on-failure   # 解析解との比較検証 24 本
+ctest --test-dir build --output-on-failure   # 解析解との比較検証 25 本
 ```
 
 回帰 (必ず確認):
@@ -65,7 +65,7 @@ LP モード、GI 自己集束ピッチ、チルト変位) は `.claude/rules/ph
 | `tools/cuda_emu/` | CUDA 版 (.cu) を GPU 無しで模擬実行し CPU 版と比較する検証環境 (`run.py`、`--mpi` で CUDA + MPI 版、Linux + gcc) |
 | `sol/input_data.c` | .ofd パーサ。BPM 拡張キーワードもここ |
 | `post/postbpm.c` | obpm_post の BPM 可視化 (/field 等高線 + /trace 折れ線グラフ) |
-| `tests/` | ctest 24 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN/モードビート/波長掃引/不均一メッシュ / 励振の偏波角 / 分散性材料 / 対称境界 / 入力の検査 / 後処理 / 近軸の吸収 / モードの選択 / モードの電力 / 境界の平均化 / Yee 格子 / 使用メモリ / スレッド並列) |
+| `tests/` | ctest 25 本 (単体: wabpm/modes/allset/fdbpm/pml/fullvec、結合: ONN/モードビート/波長掃引/不均一メッシュ / 励振の偏波角 / 分散性材料 / 対称境界 / 入力の検査 / 後処理 / 近軸の吸収 / モードの選択 / モードの電力 / スラブと曲げ損失 / 境界の平均化 / Yee 格子 / 使用メモリ / スレッド並列) |
 | `tools/` | Python 可視化 (`plot_ixz.py`)・CI 検証 (`check_activation.sh`, `check_taper_twist.py`)・収束検証 (`check_fullvector_he11.py`) |
 | `docs/implementation-checklist.md` | 実装漏れ監査と対応状況の台帳 |
 

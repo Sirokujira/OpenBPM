@@ -458,8 +458,8 @@ struct wabpm_gpu *wabpm_gpu_create(const wabpm_params *W,
 
 	G->D.Nx = W->Nx;
 	G->D.Ny = W->Ny;
-	G->D.idx2 = 1.0 / (W->dx * W->dx);
-	G->D.idy2 = 1.0 / (W->dy * W->dy);
+	G->D.idx2 = (W->Nx > 1) ? (1.0 / (W->dx * W->dx)) : 0.0;   // 1 セルの方向は一様とみなす (wabpm.cpp と同じ)
+	G->D.idy2 = (W->Ny > 1) ? (1.0 / (W->dy * W->dy)) : 0.0;
 	G->D.idxdy = 1.0 / (W->dx * W->dy);
 	G->D.k0 = W->k0;
 	G->D.n02 = W->n0 * W->n0;
