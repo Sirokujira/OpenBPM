@@ -334,6 +334,49 @@ static double bpmEdgeSlope(const floatcomplex *E, const floatcomplex *Ey)
 	return (emax > 0) ? (edge / emax) : 0;
 }
 
+// 数値的な電力の増加の検出。利得の無い構造では、スカラーの |E|^2 の和は増えない。半ベクトル・完全ベクトルでは
+// 保存量が |E|^2 の和ではないので、無損失でも構造の比誘電率の比 (最大 / 最小) 程度までは増減する。
+// それを超える増加は偽の成長モードか発散なので、伝搬の後に警告する
+static struct {
+	double excess;      // 電力 / (入射電力 x 許容する比) の最大値
+	double ratio;       // そのときの 電力 / 入射電力
+	double lo, hi;      // これまでのスライスの |比誘電率| の範囲
+} bpmGrow;
+
+static void bpmGrowReset(void)
+{
+	bpmGrow.excess = bpmGrow.ratio = bpmGrow.lo = bpmGrow.hi = 0;
+}
+
+// 使っている材料に利得 (n_mat の虚部が負。分散性材料の係数で作れる) があるか
+static int bpmHasGain(const floatcomplex *n_mat)
+{
+	for (int64_t n = 0; (n < NGeometry) && (ripN == NULL); n++) {
+		if ((Geometry[n].m != PEC) && (CIMAGF(n_mat[Geometry[n].m]) < 0)) return 1;
+	}
+	return 0;
+}
+
+// n : 現在のスライスの屈折率 (スカラーでは NULL。ただし wideangle = 1 はスカラーでも屈折率差が大きいと
+// 電力を保存せず、専用の警告があるので、比誘電率の比まで許容する)
+static void bpmGrowCheck(double power, double pin, const floatcomplex *n)
+{
+	double allow = 1.05;
+	if (n != NULL) {
+		for (long i = 0; i < (long)Nx * Ny; i++) {
+			const double e = ((double)CREALF(n[i]) * CREALF(n[i])) + ((double)CIMAGF(n[i]) * CIMAGF(n[i]));
+			if ((bpmGrow.hi == 0) || (e < bpmGrow.lo)) bpmGrow.lo = e;
+			if (e > bpmGrow.hi) bpmGrow.hi = e;
+		}
+		allow = (bpmGrow.lo > 0) ? (1.5 * bpmGrow.hi / bpmGrow.lo) : HUGE_VAL;
+	}
+	const double r = (pin > 0) ? (power / pin) : 0;
+	if (r / allow > bpmGrow.excess) {
+		bpmGrow.excess = r / allow;
+		bpmGrow.ratio = r;
+	}
+}
+
 // 境界のセルの平均化 (smooth = <n>) : セルを n x n 点に分け、比誘電率を面積で平均する。
 // 曲面や斜めの境界の階段の影響と、境界が格子線に載っていないときの構造の大きさの誤差を減らす。
 // 金属 (比誘電率の実部が 0 以下) や PEC を含むセルは、平均すると 0 に近い値になり共鳴するので中心の値のままにする
@@ -1481,6 +1524,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 
 	const double E0rawpow = P->precisePower;      // 初期界の生の |E|^2 和 (面積要素なし)
 	double pinRaw = 0;      // 伝搬開始時の生の |E|^2 和 (透過率算出用)
+	bpmGrowReset();
 	floatcomplex *E0 = NULL;                      // 初期界の保存 (掃引毎の再初期化用)
 	double *sweepPin = NULL, *sweepPout = NULL;
 	// TPA 係数のスライス配列 (デバイスへ転送する)
@@ -1807,6 +1851,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 				wabpm_gpu_trace(G, d_xc, d_yc, d_acc, accHost);
 				traceFromAcc(accHost, Dx * Dy,
 				             &trPower[t], &trPeak[t], &trCx[t], &trCy[t], &trWx[t], &trWy[t]);
+				bpmGrowCheck(trPower[t], pinRaw * Dx * Dy, (BPM.pol || (BPM.wideangle == 1)) ? bpmNZ : NULL);
 				// モード結合率 (全電界は Iyz 用に取得済みの Ed を再利用)
 				if (trOverlap) {
 					// 完全ベクトルでは Ex, Ey を続けた 2N 要素の内積を取る
@@ -1989,6 +2034,7 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 			CUDA_CHECK(cudaMemcpy(accHost, d_acc, 6 * sizeof(double), cudaMemcpyDeviceToHost));
 			traceFromAcc(accHost, Dx * Dy,
 			             &trPower[t], &trPeak[t], &trCx[t], &trCy[t], &trWx[t], &trWy[t]);
+			bpmGrowCheck(trPower[t], pinRaw * Dx * Dy, NULL);
 			// モード結合率 : モード形状はホストにしかないため全電界を転送する。
 			// modes 指定時のみのコストで、未指定時は従来通り行/列だけの転送。
 			if (trOverlap) {
@@ -2115,6 +2161,13 @@ static double solve_bpm_one(int io, double *tdft, FILE *fp, double lambda, int i
 		fprintf(stdout, "%s\n", str);
 		if (!std::isfinite(P->precisePower)) {
 			sprintf(str, "*** warning : the output power is not finite. The field has diverged or the input is invalid.");
+			fprintf(fp,     "%s\n", str);
+			fprintf(stdout, "%s\n", str);
+		}
+		else if ((bpmGrow.excess > 1) && !bpmHasGain(n_mat)) {
+			sprintf(str, "*** warning : the power grew to %.3g times the input although the structure has no gain."
+						 " This is a numerical instability and the result is not valid.%s", bpmGrow.ratio,
+					BPM.pol ? " Use evdamp with wideangle = 0 or 2." : ((BPM.wideangle == 1) ? " Use wideangle = 0 or 2." : ""));
 			fprintf(fp,     "%s\n", str);
 			fprintf(stdout, "%s\n", str);
 		}

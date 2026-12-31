@@ -8,6 +8,7 @@
   4. 弱い屈折率差 : 従来の格子とほぼ同じ結果になる (テーパ・曲げ・PML・傾き・広角)
   5. TPA : 減衰が従来の格子と合う
   6. 完全ベクトル以外で指定すると警告し、結果は省略時と一致する。yee = 0 は省略時と一致する
+  7. 偽の成長で電力が増えたら警告する。evdamp で止めたときは警告しない
 
 使い方:
   tests/check_yee.py --bin <obpm> [--workdir DIR]
@@ -118,6 +119,12 @@ def main():
         y = 0 if pol == "full" else 1
         a, b = (run(f"off_{pol}{len(t)}", m, m, "0 10 20e-6", smf, f"polarization = {pol}\nbeam = 3e-6{t}") for t in ("", f"\nyee = {y}"))
         check(f"{name} : 省略時と一致", same(a, b) and (("keyword 'yee" in b["out"]) == bool(y)))
+
+    # 7. シリコン細線にガウシアンを入れて長く伝搬すると、evdamp なしでは偽の成分が指数的に増える。利得の無い構造なので警告する
+    for name, damp in (("evdamp なし", 0), ("evdamp = 0.6", 0.6)):
+        r = run(f"grow{damp}", full, full, "0 100 5e-6", si, f"refindex = 2.754\nyee = 1\nsmooth = 16\nbeam = 0.2e-6\nevdamp = {damp}")
+        g = (r["/trace/power"] / r["/metadata/power_in"]).max()
+        check(f"電力の増加の警告 ({name})", ("the power grew to" in r["out"]) == (damp == 0) and (g > 100) == (damp == 0), f"最大 {g:.3g} 倍")
 
     print(f"{'FAILED' if not all(results) else 'PASSED'} : {results.count(False)} failure(s)")
     return 0 if all(results) else 1

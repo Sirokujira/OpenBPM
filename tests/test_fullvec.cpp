@@ -49,6 +49,7 @@ Yee 格子 (yee = 1, テスト 14) : 空気中のシリコン細線 (n = 3.48) �
   +1.4 -> +2.6%)。Yee 格子では 0.1% 以下で、鏡像面・吸収・伝搬も合わせて確かめる。
 
 失敗が 1 件でもあれば終了コード 1 を返す (CTest 連携用)。
+交差項の解法 (テスト 15) : 不動点反復が発散する条件で、1 ステップ進めて dz の符号を変えて戻すと元の界に戻ること。
 */
 
 #include "bpm/wabpm.h"
@@ -897,6 +898,49 @@ int main(void)
                 std::snprintf(det, sizeof(det), "P = %.6f (expected %.6f), overlap %.8f, not converged %d", pw, want, std::norm(ov) / pw, bad);
                 check_true(lossy ? "yee : absorption of the mode" : "yee : lossless propagation of the mode",
                            (std::fabs(pw - want) < (lossy ? 0.03 * (1 - want) : 1e-6)) && (std::norm(ov) / pw > 1 - 1e-6) && !bad, det);
+            }
+        }
+    }
+
+    // --- 15. 交差項の不動点反復が発散する条件 (シリコンの角柱、広角、dz = 0.02 um) ---
+    //   1 ステップの式 A+ E' = A- E は dz の符号を変えると A+ と A- が入れ替わるので、進めて戻すと厳密に元の界になる。
+    //   各ステップの連立方程式が解けていなければ戻らない (反復の判定は相対残差 1e-10)
+    {
+        const int M = 40;
+        for (int yee = 0; yee < 2; yee++) {
+            for (int wide = 0; wide < 2; wide++) {
+                std::vector<cplx> g((size_t)M * M), ex(g.size()), ey(g.size());
+                wabpm_params P = {};
+                P.Nx = P.Ny = M;
+                P.dx = P.dy = 0.04e-6;
+                P.dz = wide ? 0.02e-6 : 0.4e-6;
+                P.k0 = 2 * M_PI / 1.55e-6;
+                P.n0 = 2.6;
+                P.wideangle = wide;
+                P.pol = WABPM_POL_FULL;
+                P.yee = yee;
+                for (int iy = 0; iy < M; iy++) {
+                    for (int ix = 0; ix < M; ix++) {
+                        const double x = (ix - 19.5) * P.dx, y = (iy - 19.5) * P.dy, r2 = (x * x + y * y) / (0.3e-6 * 0.3e-6);
+                        const size_t i = (size_t)iy * M + ix;
+                        g[i] = ((std::fabs(x) < 0.22e-6) && (std::fabs(y) < 0.3e-6)) ? 12.1104 : 1.0;
+                        ex[i] = (ix > 0) ? std::exp(-r2) : 0.0;
+                        ey[i] = (iy > 0) ? cplx(0, 0.6) * std::exp(-r2) : 0.0;
+                    }
+                }
+                const std::vector<cplx> ex0(ex), ey0(ey);
+                const int n1 = wabpm_fv_step(&P, &ex[0], &ey[0], &g[0]);
+                P.dz = -P.dz;
+                const int n2 = wabpm_fv_step(&P, &ex[0], &ey[0], &g[0]);
+                double d = 0, m = 0;
+                for (size_t i = 0; i < g.size(); i++) {
+                    d += std::norm(ex[i] - ex0[i]) + std::norm(ey[i] - ey0[i]);
+                    m += std::norm(ex0[i]) + std::norm(ey0[i]);
+                }
+                char nm[64], dt[128];
+                std::snprintf(nm, sizeof(nm), "cross solve : %s%s, step and back", wide ? "wide-angle" : "paraxial", yee ? " (yee)" : "");
+                std::snprintf(dt, sizeof(dt), "iterations %d / %d, error %.1e", n1, n2, std::sqrt(d / m));
+                check_true(nm, (n1 > 0) && (n2 > 0) && (std::sqrt(d / m) < 1e-7), dt);
             }
         }
     }
