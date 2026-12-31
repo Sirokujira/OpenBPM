@@ -131,6 +131,8 @@ obpm_post の入力) + `activation_curve.csv` / `spectrum.csv` (掃引指定時)
   同ファイルの状態 (✅/現状/検証内容) を更新する。
 - GPU 実機は CI の開発環境にないため、CUDA 変更は「CUDA 12.0 でのコンパイル検証」と
   `python3 tools/cuda_emu/run.py` (CPU 上の模擬実行と CPU 版との数値比較) まで。
+  `CASES` を足したら、丸めの違う CPU 版 (`-march=native` でビルドした obpm) とも `run.py --obpm <パス>` で比べる
+  (真の値が 0 の量は、手元では差 0 でも CI の計算機で不合格になる)。
   その旨をコミット/チェックリストに明記する (2026-08-21 に Windows + CUDA 13.1 +
   RTX 3060 で `obpm_cuda` の実行を確認した実績はあるが、CI では通らない)。
 - 規約の詳細は `.claude/rules/` にある (physics-validation / keyword-wiring /
