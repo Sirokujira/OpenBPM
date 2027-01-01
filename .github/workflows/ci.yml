@@ -412,7 +412,10 @@ jobs:
       # CUDA 版 (.cu) を CPU 上で模擬実行し、CPU 版と数値を比較する。ランナーに GPU が無いため、
       # build-cuda のコンパイル確認だけでは式や配線の誤りが分からない (Linux のみ)
       - name: CUDA solver on CPU emulation (compare with obpm)
-        run: python3 tools/cuda_emu/run.py --work /tmp/cuda_emu
+        run: |
+          python3 tools/cuda_emu/run.py --work /tmp/cuda_emu
+          # CPU 版を介さず、独立な基準解とも直接比べる
+          python3 tests/check_reference.py --bin /tmp/cuda_emu/obpm_emu --workdir /tmp/cuda_reference
 
       - name: Upload binaries (artifact)
         uses: actions/upload-artifact@v4

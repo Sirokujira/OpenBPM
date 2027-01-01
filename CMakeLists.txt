@@ -748,6 +748,13 @@ if (WITH_TESTS)
                          --bin $<TARGET_FILE:obpm>
                          --workdir "${CMAKE_BINARY_DIR}/slab_test")
 
+        # 伝搬の全経路 : 式の定義から独立に書いた密行列の基準解と、複素電界を比べる
+        add_test(NAME reference_check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/check_reference.py"
+                         --bin $<TARGET_FILE:obpm>
+                         --workdir "${CMAKE_BINARY_DIR}/reference_test")
+
         # 境界のセルの平均化 (smooth) : 円形・平板の厳密解、断面積
         add_test(NAME smooth_check
                  COMMAND ${Python3_EXECUTABLE}
